@@ -95,8 +95,13 @@ pub const BUSY: &str = "[...(window.typed||[])].some(e=>e.isConnected&&(e.isCont
 ||[...document.querySelectorAll('input,textarea')].some(e=>!['hidden','search','checkbox','radio','submit','button','range','color'].includes(e.type)&&e.value!==e.defaultValue)
 ||[...document.querySelectorAll('video')].some(v=>v.webkitPresentationMode=='picture-in-picture')?'dirty':'clean'";
 
+/// WebKit in macOS 27.3 does not redraw the dot of YouTube's volume slider where it goes: it stays behind, or shows
+/// in halves. In a layer of its own it moves without being drawn again, and looks the same.
+const YOUTUBE: &str = "if(/(^|\\.)youtube(-nocookie)?\\.com$/.test(location.hostname)){const s=document.createElement('style');
+s.textContent='.ytp-volume-slider-handle{transform:translateZ(0)}';document.documentElement.append(s)}";
+
 fn add_scripts(u: &WKUserContentController) {
-    for js in [TYPED, LOGIN, STORE] {
+    for js in [TYPED, LOGIN, STORE, YOUTUBE] {
         unsafe { u.addUserScript(&WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
             WKUserScript::alloc(mtm()),
             &ns(js),
