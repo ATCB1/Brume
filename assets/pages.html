@@ -99,6 +99,7 @@ async function settings(s){
     el('div',{className:'set'},el('div',{},'Colors of this workspace',el('p',{},'Pick one, or any two with the color wheel and its pipette.'),el('div',{className:'bar',style:'margin:10px 0 0 -6px'},...s.colors.map((k,i)=>el('button',{className:'dot',title:k.name,'aria-label':k.name,style:`background:linear-gradient(135deg,rgb(${k.a.map(v=>v+'%')}),rgb(${k.z.map(v=>v+'%')}))`,onclick:()=>call('color',{preset:i})})))),
       el('button',{onclick:()=>call('color',{pick:'start'})},'Color…'),el('button',{onclick:()=>call('color',{pick:'end'})},'Second color…')),
     set('Color strength','How much of the workspace’s color the window shows.',pick([[0,'None'],[.5,'Light'],[1,'Normal'],[1.8,'Strong'],[2.6,'Very strong']],c.tint,'Color strength',v=>put('tint',v))),
+    set('Transparency','The address bar, floating tabs and other panels let the page behind them show through. Pages stay solid. Works also when macOS is set to reduce transparency.',toggle(s.glass,'Transparency',v=>put('glass',v))),
     set('Space around the page','',pick([[0,'None'],[4,'Small'],[8,'Normal'],[14,'Large']],c.margin,'Space around the page',v=>put('margin',v))),
     set('Page corners','',pick([[0,'Square'],[6,'Slightly round'],[10,'Round'],[16,'Very round']],c.corners,'Page corners',v=>put('corners',v))),
     set('Animations',(p=>p.error?`${p.name} can’t be used. ${p.error}`:p.about)(s.packs.find(p=>p.id==c.pack)||{error:'It is not in the packs folder, so Classic is used.',name:c.pack}),

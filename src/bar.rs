@@ -5,7 +5,7 @@ use crate::sidebar::with;
 use crate::store::Entry;
 use crate::motion::{motion, pop};
 use crate::util::*;
-use crate::views::{Btn, Pan, Row, RowData, RowEvents};
+use crate::views::{Btn, Pan, Row, RowData, RowEvents, panel};
 use crate::web::Kind;
 use crate::win::Win;
 use crate::address::{self, SiteSearch};
@@ -37,7 +37,7 @@ pub struct UrlBar {
     win: u64,
     pub shade: Retained<Pan>,
     card: Retained<Pan>,
-    blur: Retained<NSVisualEffectView>,
+    blur: Retained<Pan>,
     field: Retained<NSTextField>,
     lens: Retained<NSImageView>,
     /// The site searched, named in front of the words.
@@ -424,7 +424,7 @@ impl UrlBar {
 pub struct Switcher {
     win: u64,
     pub pan: Retained<Pan>,
-    blur: Retained<NSVisualEffectView>,
+    blur: Retained<Pan>,
     rows: RefCell<Vec<Retained<Row>>>,
     tabs: RefCell<Vec<Id>>,
     at: Cell<usize>,

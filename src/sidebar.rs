@@ -4,7 +4,7 @@ use crate::app::app;
 use crate::model::{Folder, Id, Section, Session, Split, Tab};
 use crate::motion::{self, motion};
 use crate::util::*;
-use crate::views::{Btn, Pan, Row, RowData, RowEvents};
+use crate::views::{Btn, Pan, Row, RowData, RowEvents, panel};
 use crate::win::{Lights, Win};
 use objc2::DefinedClass;
 use objc2::rc::Retained;
@@ -51,8 +51,8 @@ pub struct Sidebar {
     pub pan: Retained<Pan>,
     /// The bar above the page, which holds the address and buttons when that setting is on.
     pub top: Retained<Pan>,
-    back_drop: Retained<NSVisualEffectView>,
-    top_drop: Retained<NSVisualEffectView>,
+    back_drop: Retained<Pan>,
+    top_drop: Retained<Pan>,
     back: Retained<Btn>,
     fwd: Retained<Btn>,
     reload: Retained<Btn>,

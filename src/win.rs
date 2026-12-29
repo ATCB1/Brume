@@ -6,7 +6,7 @@ use crate::model::{Id, Section, Session, Split};
 use crate::motion::{self, Curve, Pose, motion, pop};
 use crate::sidebar::Sidebar;
 use crate::util::*;
-use crate::views::{Btn, Pan};
+use crate::views::{Btn, Pan, panel};
 use crate::web::{self, Kind, Live, kind};
 use crate::address;
 use block2::RcBlock;
@@ -1194,9 +1194,8 @@ impl Win {
         let to = self.glance_rect();
         let m = self.root.convertPoint_fromView(self.ns.mouseLocationOutsideOfEventStream(), None);
         let from = rect(m.x - to.size.width * 0.15, m.y - to.size.height * 0.15, to.size.width * 0.3, to.size.height * 0.3);
-        let tools = Pan::new(rect(0.0, 0.0, 34.0, 108.0));
-        layer(&tools).setCornerRadius(10.0);
-        fill(&tools, Some(&NSColor::windowBackgroundColor()));
+        let tools = panel(10.0);
+        tools.setFrame(rect(0.0, 0.0, 34.0, 108.0));
         let acts: [(&str, &str, fn(&Rc<Win>)); 3] = [
             ("xmark", "Close preview", |w| w.close_glance(true)),
             ("arrow.up.left.and.arrow.down.right", "Open as tab", |w| w.keep_glance(false)),
@@ -1211,9 +1210,8 @@ impl Win {
         let g = Glance { tab: id, shade: shade.clone(), tools: tools.clone(), site: site.clone(), from };
         g.name(u);
         site.setFrame(rect(to.origin.x, to.origin.y - 30.0, 320f64.min(to.size.width), 24.0));
-        let site_back = Pan::new(site.frame());
-        layer(&site_back).setCornerRadius(7.0);
-        fill(&site_back, Some(&NSColor::windowBackgroundColor()));
+        let site_back = panel(7.0);
+        site_back.setFrame(site.frame());
         shade.addSubview(&site_back);
         shade.addSubview(&site);
         tools.setFrameOrigin(CGPoint::new(to.origin.x + to.size.width + 8.0, to.origin.y));
@@ -1293,6 +1291,12 @@ impl Win {
         app().settings.borrow_mut().compact = self.compact.get();
         app().save_settings();
         self.animate_layout();
+    }
+    /// Turns see-through panels on or off, in every window.
+    pub fn toggle_glass(self: &Rc<Self>) {
+        app().settings.borrow_mut().glass = Some(!GLASS.get());
+        app().settings_changed();
+        self.toast(if GLASS.get() { "Transparency is on" } else { "Transparency is off" });
     }
     /// Slides the floating sidebar in or out from the keyboard.
     pub fn toggle_reveal(self: &Rc<Self>) {

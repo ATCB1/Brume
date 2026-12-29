@@ -222,6 +222,7 @@ fn menus() {
     add("View", vec![
         on("Compact Mode", "s", cmd, |w| w.toggle_compact()),
         on("Show or Hide What Compact Mode Hides", "s", opt, |w| w.toggle_reveal()),
+        on("Turn Transparency On or Off", "g", opt, |w| w.toggle_glass()),
         None,
         on("Reload", "r", cmd, |w| if let Some(l) = w.focused_live() { unsafe { l.web.reload() }; }),
         on("Reload Without Cache", "r", shift, |w| if let Some(l) = w.focused_live() { unsafe { l.web.reloadFromOrigin() }; }),

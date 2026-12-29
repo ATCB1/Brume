@@ -78,7 +78,7 @@ fn state() -> Value {
     json!({
         "settings": &*s, "engines": address::ENGINES.map(|e| e.0), "suggests": (0..address::ENGINES.len()).map(|i| address::suggest_url(i, "").is_some()).collect::<Vec<_>>(), "version": env!("CARGO_PKG_VERSION"),
         "colors": COLORS.map(|c| json!({"name": c.0, "a": c.1.map(|v| v * 100.0), "z": c.2.map(|v| v * 100.0)})),
-        "packs": crate::motion::list(),
+        "packs": crate::motion::list(), "glass": GLASS.get(),
         "zen": store::zen_places().is_some(), "awake": awake, "tabs": total,
     })
 }
@@ -111,6 +111,7 @@ fn handle(b: &Value, r: Reply) {
                     "new_tab_button" => s.new_tab_button = v.as_bool().unwrap_or(true),
                     "close_left" => s.close_left = v.as_bool().unwrap_or(false),
                     "link_menu" => s.link_menu = v.as_bool().unwrap_or(true),
+                    "glass" => s.glass = v.as_bool(),
                     "motion" => s.motion = v.as_bool().unwrap_or(false),
                     "pack" => s.pack = v.as_str().unwrap_or("").into(),
                     "pack_speed" => s.pack_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 4.0),

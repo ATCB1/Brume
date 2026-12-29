@@ -92,6 +92,7 @@ Each update is signed, and Brume refuses a package whose signature is wrong. Run
 | `yt` and a space, in the address bar | Search YouTube. `⌫` goes back to the usual search. Add other sites in the settings |
 | `⌘W` / `⇧⌘T` | Close the tab / bring back the last closed one |
 | `⌘S` | Compact mode |
+| `⌥⌘G` | Turn transparency on or off |
 | `⌥⌘V` / `⌥⌘U` | Split with the last used tab / take the tab out of the split |
 | `⌃1` to `⌃9` | Go to a workspace |
 | `⌃Tab` | Switch tabs |

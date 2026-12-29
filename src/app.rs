@@ -219,6 +219,7 @@ impl App {
         {
             let s = self.settings.borrow();
             crate::motion::apply(&s.pack, s.pack_speed);
+            GLASS.set(s.glass.unwrap_or_else(|| !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()));
         }
         let n = match self.settings.borrow().look {
             1 => Some(unsafe { NSAppearanceNameAqua }),
@@ -226,6 +227,7 @@ impl App {
             _ => None,
         };
         NSApplication::sharedApplication(mtm()).setAppearance(n.and_then(NSAppearance::appearanceNamed).as_deref());
+        crate::views::paint_panels();
     }
     /// Shows changed settings in every window.
     pub fn settings_changed(&self) {

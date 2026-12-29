@@ -2,7 +2,7 @@
 use crate::app::app;
 use crate::sidebar::with;
 use crate::util::*;
-use crate::views::{Btn, Pan, Row, RowData, RowEvents};
+use crate::views::{Btn, Pan, Row, RowData, RowEvents, panel};
 use crate::win::Win;
 use objc2::DefinedClass;
 use objc2::rc::Retained;
@@ -28,7 +28,7 @@ struct Line {
 pub struct Downloads {
     win: u64,
     pub pan: Retained<Pan>,
-    blur: Retained<NSVisualEffectView>,
+    blur: Retained<Pan>,
     none: Retained<NSTextField>,
     all: Retained<Btn>,
     lines: RefCell<Vec<Line>>,

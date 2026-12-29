@@ -1,14 +1,16 @@
 //! The three view classes the whole interface is made of: `Pan` (container), `Btn` and `Row`.
 use crate::motion::{self, Pose, REST, motion, pose};
 use crate::util::*;
-use objc2::rc::Retained;
+use block2::RcBlock;
+use objc2::rc::{Retained, Weak};
 use objc2::Message;
-use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGColor;
 use objc2_foundation::*;
-use objc2_quartz_core::{CABasicAnimation, CALayer, CATransaction, CAFrameRateRange, CAMediaTiming};
+use objc2_quartz_core::{CAAutoresizingMask, CABasicAnimation, CALayer, CATransaction, CAFrameRateRange, CAMediaTiming};
 use std::cell::{Cell, OnceCell, RefCell};
 
 type Hook = OnceCell<Box<dyn Fn()>>;
@@ -255,6 +257,77 @@ impl Btn {
             iv.icon.setFrame(rect((b.width - s) / 2.0, (b.height - s) / 2.0, s, s));
         }
     }
+}
+
+// --- panels ----------------------------------------------------------------
+
+thread_local! {
+    static PANELS: RefCell<Vec<Weak<Pan>>> = const { RefCell::new(vec![]) };
+}
+/// The rounded background of something that floats: solid, or like frosted glass.
+pub fn panel(radius: CGFloat) -> Retained<Pan> {
+    let v = Pan::new(rect(0.0, 0.0, 0.0, 0.0));
+    layer(&v).setCornerRadius(radius);
+    layer(&v).setMasksToBounds(true);
+    let me = Weak::from_retained(&v);
+    PANELS.with_borrow_mut(|p| {
+        p.retain(|w| w.load().is_some());
+        p.push(me.clone());
+    });
+    let _ = v.ivars().on_theme.set(Box::new(move || if let Some(v) = me.load() { paint_panel(&v) }));
+    paint_panel(&v);
+    v
+}
+/// Shows a change of the setting.
+pub fn paint_panels() {
+    PANELS.with_borrow(|p| p.iter().filter_map(Weak::load).for_each(|v| paint_panel(&v)));
+}
+fn paint_panel(v: &Pan) {
+    let (l, dark) = (layer(v), is_dark(v));
+    let glass = GLASS.get().then(|| frost(dark)).flatten();
+    let see = if glass.is_none() { 1.0 } else if dark { 0.45 } else { 0.6 };
+    let color = RefCell::new(None);
+    v.effectiveAppearance().performAsCurrentDrawingAppearance(&RcBlock::new(|| { color.replace(Some(NSColor::windowBackgroundColor().colorWithAlphaComponent(see).CGColor())); }));
+    let color = color.take();
+    instantly(|| {
+        unsafe { l.setSublayers(None) };
+        l.setBackgroundColor(color.as_deref().filter(|_| glass.is_none()));
+        let Some(glass) = glass else { return };
+        let veil = CALayer::new();
+        veil.setBackgroundColor(color.as_deref());
+        for x in [glass, veil] {
+            // Sized along at once, where Core Animation would take its time.
+            let still = NSDictionary::from_slices(&[&*ns("bounds"), &*ns("position")], &[ProtocolObject::from_ref(&*NSNull::null()), ProtocolObject::from_ref(&*NSNull::null())]);
+            x.setActions(Some(&still));
+            x.setAutoresizingMask(CAAutoresizingMask::LayerWidthSizable | CAAutoresizingMask::LayerHeightSizable);
+            x.setFrame(l.bounds());
+            l.addSublayer(&x);
+        }
+    });
+}
+/// Shows what is behind it blurred, as WebKit does for pages. Apple's own material turns solid in every app when
+/// macOS is set to reduce transparency, and there is no public one that leaves it to the app's setting. It is dimmed
+/// in the dark, or white text would be lost over a white page, and brightened in the light, also to make up for the
+/// panel's own shadow behind it. None where a macOS lacks these classes.
+fn frost(dark: bool) -> Option<Retained<CALayer>> {
+    let (back, filter) = (AnyClass::get(c"CABackdropLayer")?, AnyClass::get(c"CAFilter")?);
+    filter.class_method(sel!(filterWithType:))?;
+    let make = |kind: &str, key: &str, v: &AnyObject| -> Option<Retained<NSObject>> {
+        let f: Option<Retained<NSObject>> = unsafe { msg_send![filter, filterWithType: &*ns(kind)] };
+        let _: () = unsafe { msg_send![f.as_deref()?, setValue: v, forKey: &*ns(key)] };
+        f
+    };
+    let dim = CGColor::new_srgb(0.5, 0.5, 0.5, 1.0);
+    let blur = make("gaussianBlur", "inputRadius", &NSNumber::new_f64(24.0))?;
+    let _: () = unsafe { msg_send![&blur, setValue: &*NSNumber::new_bool(true), forKey: &*ns("inputNormalizeEdges")] };
+    let mut all = vec![blur, make("colorSaturate", "inputAmount", &NSNumber::new_f64(1.8))?];
+    // Core Graphics colours are valid Objective-C objects.
+    let dim = unsafe { &*(&*dim as *const CGColor as *const AnyObject) };
+    all.push(if dark { make("multiplyColor", "inputColor", dim)? } else { make("colorBrightness", "inputAmount", &NSNumber::new_f64(0.25))? });
+    let l: Retained<CALayer> = unsafe { msg_send![back, new] };
+    let all: Retained<NSArray> = unsafe { Retained::cast_unchecked(NSArray::from_retained_slice(&all)) };
+    unsafe { l.setFilters(Some(&all)) };
+    Some(l)
 }
 
 // --- Row -------------------------------------------------------------------

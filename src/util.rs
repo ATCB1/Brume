@@ -96,17 +96,6 @@ pub fn label(size: CGFloat, bold: bool) -> Retained<NSTextField> {
     l
 }
 
-/// The solid, rounded background of floating panels. Text on see-through material was too faint.
-pub fn panel(radius: CGFloat) -> Retained<NSVisualEffectView> {
-    let v = NSVisualEffectView::new(mtm());
-    v.setMaterial(NSVisualEffectMaterial::WindowBackground);
-    v.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
-    v.setState(NSVisualEffectState::Active);
-    layer(&v).setCornerRadius(radius);
-    layer(&v).setMasksToBounds(true);
-    v
-}
-
 /// A page title short enough for a menu, which gets as wide as its longest line. Characters from
 /// Chinese, Japanese and Korean and emoji take the room of two.
 pub fn brief(t: &str) -> String {
@@ -128,6 +117,8 @@ pub fn announce(w: &NSWindow, t: &str) {
 thread_local! {
     /// Copy of the "Smooth animations" setting.
     pub static MOTION: Cell<bool> = const { Cell::new(false) };
+    /// Whether panels let the page behind them show through.
+    pub static GLASS: Cell<bool> = const { Cell::new(false) };
     /// What `animate` is running with.
     static HOW: Cell<Curve> = Cell::new(Curve::default());
 }
