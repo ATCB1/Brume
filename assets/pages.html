@@ -97,6 +97,7 @@ async function settings(s){
     el('h2',{},'Tabs'),
     set('New Tab button','⌘T always works.',toggle(c.new_tab_button,'New Tab button',v=>put('new_tab_button',v))),
     set('Close button on the left','',toggle(c.close_left,'Close button on the left',v=>put('close_left',v))),
+    set('New tab first for links','Right-clicking a link starts with Open Link in New Tab and leaves out Open Link, which a click does.',toggle(c.link_menu,'New tab first for links',v=>put('link_menu',v))),
     set('Ctrl-Tab by last use','Hold Ctrl and press Tab to pick from your latest tabs.',toggle(c.recent_tabs,'Ctrl-Tab by last use',v=>put('recent_tabs',v))),
     el('h2',{},'Memory'),
     set('Put unused tabs to sleep',`${s.awake} of ${s.tabs} tabs are awake. Tabs that keep the processor busy sleep sooner, as do the oldest ones when memory adds up. Pinned tabs, tabs playing sound and tabs with unsent text stay awake.`,pick([[5,'After 5 minutes'],[10,'After 10 minutes'],[30,'After 30 minutes'],[60,'After 1 hour'],[0,'Never']],c.sleep_minutes,'Sleep after',v=>put('sleep_minutes',v))),

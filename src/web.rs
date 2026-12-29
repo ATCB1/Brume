@@ -339,6 +339,15 @@ define_class!(
 
 /// Brume has tabs where WebKit's menu speaks of windows, and more ways to open a link.
 fn page_menu(win: u64, m: &NSMenu) {
+    if app().settings.borrow().link_menu {
+        // A click already opens a link here, so opening it elsewhere comes first.
+        let find = |k: &str| m.itemArray().iter().find(|i| i.identifier().is_some_and(|s| s.to_string() == format!("WKMenuItemIdentifier{k}")));
+        if let Some(new) = find("OpenLinkInNewWindow") {
+            m.removeItem(&new);
+            m.insertItem_atIndex(&new, 0);
+            if let Some(same) = find("OpenLink") { m.removeItem(&same) }
+        }
+    }
     for i in m.itemArray().iter() {
         let id = i.identifier().map(|s| s.to_string()).unwrap_or_default();
         match id.as_str() {

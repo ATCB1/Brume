@@ -110,6 +110,7 @@ fn handle(b: &Value, r: Reply) {
                     "ext_icons" => s.ext_icons = v.as_bool().unwrap_or(true),
                     "new_tab_button" => s.new_tab_button = v.as_bool().unwrap_or(true),
                     "close_left" => s.close_left = v.as_bool().unwrap_or(false),
+                    "link_menu" => s.link_menu = v.as_bool().unwrap_or(true),
                     "motion" => s.motion = v.as_bool().unwrap_or(false),
                     "pack" => s.pack = v.as_str().unwrap_or("").into(),
                     "pack_speed" => s.pack_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 4.0),
