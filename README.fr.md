@@ -6,6 +6,8 @@ Un navigateur léger pour Mac, avec des onglets verticaux, **écrit en Rust**. I
 
 > **Fortement inspiré de [Zen Browser](https://github.com/zen-browser/desktop).** La disposition et la plupart des idées (espaces de travail, Essentials, Glance, vue partagée, mode compact) viennent de Zen. Brume est un projet séparé, avec son propre code, non affilié à Zen. Si vous voulez l'original, avec le moteur de Firefox et aussi sur Windows et Linux, [prenez Zen](https://zen-browser.app).
 
+> **Ceci est un fork** de [MufinKing/Brume](https://github.com/MufinKing/Brume), avec des animations, des panneaux translucides et des corrections en plus. La [liste des changements](README.md#what-this-fork-changes) est en anglais.
+
 <img src="screenshots/browser.jpg" alt="Brume avec ses onglets verticaux à gauche et une page web à droite" width="800">
 
 ## Fonctionnalités

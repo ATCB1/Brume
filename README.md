@@ -6,6 +6,37 @@ A light Mac browser with vertical tabs, **written in Rust**. It has no engine of
 
 > **Strongly inspired by [Zen Browser](https://github.com/zen-browser/desktop).** The layout and most of the ideas (workspaces, Essentials, Glance, split view, compact mode) come from Zen. Brume is a separate project with its own code, not affiliated with Zen. If you want the original, with the Firefox engine and on Windows and Linux too, [get Zen](https://zen-browser.app).
 
+## What this fork changes
+
+This is a fork of [MufinKing/Brume](https://github.com/MufinKing/Brume), based on version 0.5.1. The rest of this page describes the original, and all of it still applies, apart from [how to install it](#get-this-version).
+
+### New
+
+- **Animation packs.** *Fluid*, the default, is springy: the highlight stretches from tab to tab, tabs lift and make room as you drag them, and buttons give when pressed. *Classic* keeps the original's timing. A pack is a small file of numbers, so you can [make and share your own](docs/MODS.md). Choose one, and its speed, in **Settings > Appearance**.
+- **Split pages you can pick up.** Drag a page by its handle to put it beside, above or below the others. With Fluid the page itself lifts, and the others make room while you hold it. Drag a tab along the line it shares in the sidebar to swap the pages.
+- **See-through panels.** The address bar, compact mode's tabs and the other floating panels can be solid, look like macOS (the default), or be frosted glass with sliders for tint, transparency, blur and noise. Web pages always stay solid. `⌥⌘G` turns it off and on.
+- **Search a site from the address bar.** Type `yt` and a space to search YouTube. Add shortcuts for other sites in **Settings > Search**.
+- **Drop a tab on a workspace's icon** to move it there. If it is the tab you are using, the window goes along, also when you move it from the menu.
+- **Open Link in New Tab comes first** when you right-click a link, and Open Link, which a click does anyway, is left out. There is a switch for it in **Settings > Tabs**.
+
+### Fixed
+
+- The Dock menu was as wide as the longest page title.
+- In compact mode, the tabs did not open when a quick pointer shot past the window's edge onto another screen.
+- In compact mode, the window buttons hopped and lagged behind the sidebar.
+- YouTube's volume slider froze or showed half a dot while you dragged it. This is a bug of WebKit in macOS 27.3, which Brume now works around.
+- Error messages in the settings were gray instead of red.
+
+### Get this version
+
+The install command and the disk image further down give you the original, without these changes. For this version, [build it from source](#build-from-source), starting with:
+
+```bash
+git clone -b fixes-and-animation-packs https://github.com/ATCB1/Brume.git
+```
+
+An update from inside the app also replaces it with the original. To keep it, turn off **Check for updates every day** in the settings.
+
 <img src="screenshots/browser.jpg" alt="Brume with its vertical tabs on the left and a web page on the right" width="800">
 
 ## Features
