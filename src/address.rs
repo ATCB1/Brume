@@ -1,4 +1,5 @@
 //! Turns what is typed in the address bar into a URL.
+use serde::{Deserialize, Serialize};
 
 pub const ENGINES: [(&str, &str); 6] = [
     ("Google", "https://www.google.com/search?q="),
@@ -8,6 +9,42 @@ pub const ENGINES: [(&str, &str); 6] = [
     ("Ecosia", "https://www.ecosia.org/search?q="),
     ("Startpage", "https://www.startpage.com/sp/search?query="),
 ];
+
+/// A site to search from the address bar: its key and a space, then the words.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct SiteSearch {
+    pub key: String,
+    pub name: String,
+    /// `%s` is where the words go.
+    pub url: String,
+}
+impl SiteSearch {
+    pub fn youtube() -> SiteSearch {
+        SiteSearch { key: "yt".into(), name: "YouTube".into(), url: "https://www.youtube.com/results?search_query=%s".into() }
+    }
+    pub fn search(&self, q: &str) -> String {
+        self.url.replace("%s", &encode(q.trim()))
+    }
+    pub fn home(&self) -> String {
+        format!("{}://{}/", self.url.split("://").next().unwrap_or("https"), host(&self.url))
+    }
+    /// Whether an address is on this site.
+    pub fn has(&self, u: &str) -> bool {
+        site(host(u)) == site(host(&self.url))
+    }
+    fn is(&self, word: &str) -> bool {
+        !word.is_empty() && self.key.to_lowercase() == word.to_lowercase() && self.url.starts_with("http") && !host(&self.url).is_empty()
+    }
+}
+/// The site whose key is all that was typed so far.
+pub fn site_key<'a>(all: &'a [SiteSearch], typed: &str) -> Option<&'a SiteSearch> {
+    all.iter().find(|s| s.is(typed.trim()))
+}
+/// The site whose key was typed with a space after it, and the words that follow.
+pub fn site_words<'a, 'b>(all: &'a [SiteSearch], typed: &'b str) -> Option<(&'a SiteSearch, &'b str)> {
+    let (key, words) = typed.trim_start().split_once(char::is_whitespace)?;
+    Some((all.iter().find(|s| s.is(key))?, words.trim_start()))
+}
 
 pub fn encode(s: &str) -> String {
     let mut o = String::new();
@@ -185,6 +222,20 @@ mod tests {
         }
         assert_eq!(pretty("about:blank#://bank.com"), "about: page");
         assert!(same_site("https://mail.a.com/x", "http://a.com") && !same_site("https://a.com", "https://b.com"));
+    }
+    #[test]
+    fn searches_sites() {
+        let all = [SiteSearch::youtube(), SiteSearch { key: "bad".into(), name: "Bad".into(), url: "javascript:%s".into() }];
+        let words = |t| site_words(&all, t).map(|(s, w)| (s.name.as_str(), w));
+        assert_eq!((words("yt "), words("YT lofi beats"), words(" yt  a")), (Some(("YouTube", "")), Some(("YouTube", "lofi beats")), Some(("YouTube", "a"))));
+        for t in ["yt", "ytterbium ", "lofi yt ", "", " ", "bad x"] {
+            assert_eq!(words(t), None, "{t}");
+        }
+        assert!(site_key(&all, "yt").is_some() && site_key(&all, "y").is_none() && site_key(&all, "").is_none() && site_key(&all, "bad").is_none());
+        let y = &all[0];
+        assert_eq!(y.search(" lofi & beats "), "https://www.youtube.com/results?search_query=lofi%20%26%20beats");
+        assert_eq!(y.home(), "https://www.youtube.com/");
+        assert!(y.has("https://m.youtube.com/watch?v=1") && !y.has("https://notyoutube.com/") && !y.has("https://youtube.com.evil.com/"));
     }
     #[test]
     fn finds_open_tabs() {

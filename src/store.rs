@@ -101,6 +101,8 @@ pub struct Settings {
     pub passkeys: bool,
     /// Sends what is typed to the search engine. Off unless asked for.
     pub suggest: bool,
+    /// Sites with a key of their own in the address bar, such as `yt`.
+    pub site_searches: Vec<crate::address::SiteSearch>,
     /// Page zoom by host, where it is not 100%.
     pub zooms: std::collections::BTreeMap<String, f64>,
     /// Sites whose cookies a cleanup never touches.
@@ -125,7 +127,7 @@ impl Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { engine: 0, sleep_minutes: 10, block_ads: true, ad_exceptions: vec![], sidebar_width: 240.0, compact: false, compact_hide: 0, tabs: 0, icons_only: false, margin: 8.0, corners: 10.0, row: 36.0, tint: 1.0, top_bar: false, ext_icons: true, new_tab_button: true, close_left: false, recent_tabs: false, motion: false, pack: "fluid".into(), pack_speed: 1.0, look: 0, no_track: true, offer_passwords: true, passkeys: false, suggest: false, zooms: Default::default(), keep_cookies: vec![], cookie_visits: 10, filters_updated: 0, updates: true, update_later: String::new() }
+        Settings { engine: 0, sleep_minutes: 10, block_ads: true, ad_exceptions: vec![], sidebar_width: 240.0, compact: false, compact_hide: 0, tabs: 0, icons_only: false, margin: 8.0, corners: 10.0, row: 36.0, tint: 1.0, top_bar: false, ext_icons: true, new_tab_button: true, close_left: false, recent_tabs: false, motion: false, pack: "fluid".into(), pack_speed: 1.0, look: 0, no_track: true, offer_passwords: true, passkeys: false, suggest: false, site_searches: vec![crate::address::SiteSearch::youtube()], zooms: Default::default(), keep_cookies: vec![], cookie_visits: 10, filters_updated: 0, updates: true, update_later: String::new() }
     }
 }
 

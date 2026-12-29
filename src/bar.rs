@@ -8,12 +8,13 @@ use crate::util::*;
 use crate::views::{Btn, Pan, Row, RowData, RowEvents};
 use crate::web::Kind;
 use crate::win::Win;
-use crate::address;
+use crate::address::{self, SiteSearch};
 use block2::RcBlock;
 use objc2::DefinedClass;
 use objc2::rc::Retained;
 use objc2_app_kit::*;
 use objc2_core_foundation::CGSize;
+use objc2_foundation::NSRange;
 use objc2_web_kit::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -24,6 +25,8 @@ const MAX: usize = 8;
 #[derive(Clone)]
 enum Hit {
     Go(String, String),
+    /// A site whose key was typed: choosing it searches there.
+    Site(SiteSearch),
     /// An open tab: window, tab, title, address.
     Tab(u64, Id, String, String),
     Search(String),
@@ -37,6 +40,12 @@ pub struct UrlBar {
     blur: Retained<NSVisualEffectView>,
     field: Retained<NSTextField>,
     lens: Retained<NSImageView>,
+    /// The site searched, named in front of the words.
+    chip: Retained<Pan>,
+    chip_text: Retained<NSTextField>,
+    site: RefCell<Option<SiteSearch>>,
+    /// The user left a site search, so its key is an ordinary word until the field is empty.
+    plain: Cell<bool>,
     list: Retained<Pan>,
     rows: RefCell<Vec<Retained<Row>>>,
     hits: RefCell<Vec<Hit>>,
@@ -105,6 +114,12 @@ impl UrlBar {
         field.setUsesSingleLineMode(true);
         field.setAccessibilityLabel(Some(&ns("Address and search field")));
         card.addSubview(&field);
+        let chip = Pan::new(rect(0.0, 0.0, 0.0, 26.0));
+        layer(&chip).setCornerRadius(8.0);
+        chip.setHidden(true);
+        let chip_text = label(13.0, true);
+        chip.addSubview(&chip_text);
+        card.addSubview(&chip);
         let list = Pan::new(rect(0.0, 0.0, 0.0, 0.0));
         card.addSubview(&list);
         shade.addSubview(&card);
@@ -117,6 +132,9 @@ impl UrlBar {
             move |c| {
                 let mut used = true;
                 with(win, |w| match c {
+                    // Nothing left to delete but the site itself.
+                    "deleteBackward:" | "deleteWordBackward:" | "deleteToBeginningOfLine:" => used = w.bar.leave_site(w),
+                    "insertTab:" if w.bar.enter_chosen(w) => {}
                     "moveDown:" | "insertTab:" => w.bar.step(1),
                     "moveUp:" | "insertBacktab:" => w.bar.step(-1),
                     "insertNewline:" => w.bar.go(w),
@@ -126,7 +144,7 @@ impl UrlBar {
                 used
             },
         );
-        UrlBar { win, shade, card, blur, field, lens, list, rows: RefCell::default(), hits: RefCell::default(), sel: Cell::new(0), current: Cell::new(false), asked: Cell::new(0), _del: del }
+        UrlBar { win, shade, card, blur, field, lens, chip, chip_text, site: RefCell::default(), plain: Cell::new(false), list, rows: RefCell::default(), hits: RefCell::default(), sel: Cell::new(0), current: Cell::new(false), asked: Cell::new(0), _del: del }
     }
 
     pub fn is_open(&self) -> bool {
@@ -138,6 +156,8 @@ impl UrlBar {
         let u = w.active().filter(|_| current).and_then(|a| w.tab_url(a));
         self.current.set(u.is_some());
         let u = u.unwrap_or_default();
+        self.set_site(None);
+        self.plain.set(false);
         self.field.setStringValue(&ns(&u));
         self.search(w, "");
         self.shade.setHidden(false);
@@ -181,37 +201,105 @@ impl UrlBar {
         self.card.setFrame(rect((b.width - w) / 2.0, (b.height * 0.2).max(20.0), w, h));
         self.blur.setFrame(rect(0.0, 0.0, w, h));
         self.lens.setFrame(rect(18.0, 19.0, 20.0, 20.0));
-        self.field.setFrame(rect(48.0, 17.0, w - 66.0, 25.0));
+        let mut x = 48.0;
+        if !self.chip.isHidden() {
+            self.chip_text.sizeToFit();
+            let t = self.chip_text.frame().size;
+            self.chip.setFrame(rect(x, 16.0, t.width + 18.0, 26.0));
+            self.chip_text.setFrame(rect(9.0, (26.0 - t.height) / 2.0, t.width, t.height));
+            x += t.width + 26.0;
+        }
+        self.field.setFrame(rect(x, 17.0, w - 18.0 - x, 25.0));
         self.list.setFrame(rect(8.0, 58.0, w - 16.0, n as f64 * 40.0));
         for (i, r) in self.rows.borrow().iter().enumerate() {
             r.setFrame(rect(0.0, i as f64 * 40.0, w - 16.0, 38.0));
         }
     }
 
+    /// Shows which site is searched, or that none is.
+    fn set_site(&self, s: Option<SiteSearch>) {
+        let icon = s.as_ref().and_then(|s| app().icon(&s.home()));
+        self.lens.setContentTintColor(icon.is_none().then(NSColor::secondaryLabelColor).as_deref());
+        self.lens.setImage(icon.or_else(|| symbol("magnifyingglass", 16.0)).as_deref());
+        self.chip.setHidden(s.is_none());
+        fill(&self.chip, Some(&NSColor::quaternaryLabelColor()));
+        self.chip_text.setStringValue(&ns(s.as_ref().map_or("", |s| &s.name)));
+        self.field.setPlaceholderString(Some(&ns(&s.as_ref().map_or("Search or enter address".into(), |s| format!("Search {}", s.name)))));
+        self.site.replace(s);
+    }
+    /// Replaces what is typed, with the cursor after it.
+    fn retype(&self, w: &Rc<Win>, t: &str) {
+        self.field.setStringValue(&ns(t));
+        if let Some(e) = self.field.currentEditor() { e.setSelectedRange(NSRange::new(e.string().length(), 0)) }
+        self.search(w, t);
+    }
+    fn enter_site(&self, w: &Rc<Win>, s: SiteSearch, words: &str) {
+        announce(&w.ns, &format!("Search {}", s.name));
+        self.set_site(Some(s));
+        self.retype(w, words);
+        pop(&self.chip);
+    }
+    /// Goes to the site search that is offered, if that is the chosen line.
+    fn enter_chosen(&self, w: &Rc<Win>) -> bool {
+        let hit = self.hits.borrow().get(self.sel.get()).cloned();
+        let Some(Hit::Site(s)) = hit else { return false };
+        self.enter_site(w, s, "");
+        true
+    }
+    /// Back to the usual search, when there are no words left. Its key stays, as a word to go on from.
+    fn leave_site(&self, w: &Rc<Win>) -> bool {
+        if self.field.stringValue().length() > 0 { return false }
+        let Some(s) = self.site.borrow().clone() else { return false };
+        self.set_site(None);
+        self.plain.set(true);
+        self.retype(w, &s.key);
+        true
+    }
+
     fn search(&self, w: &Rc<Win>, q: &str) {
+        if q.is_empty() { self.plain.set(false) }
+        let all = app().settings.borrow().site_searches.clone();
+        let usual = self.site.borrow().is_none() && !self.plain.get();
+        // An input method still at work on the text would be cut short.
+        let busy = self.field.currentEditor().and_then(|e| e.downcast::<NSTextView>().ok()).is_some_and(|e| NSTextInputClient::hasMarkedText(&*e));
+        if let Some((s, words)) = address::site_words(&all, q).filter(|_| usual && !busy) {
+            return self.enter_site(w, s.clone(), words);
+        }
+        let site = self.site.borrow().clone();
+        let here = |u: &str| site.as_ref().is_none_or(|s| s.has(u));
         let q = q.trim();
         let engine = app().settings.borrow().engine;
         let mut hits = vec![];
-        let open = open_tabs(w);
+        let mut open = open_tabs(w);
+        open.retain(|t| here(&t.3));
         let tab = |t: &OpenTab| Hit::Tab(t.0, t.1, t.2.clone(), t.3.clone());
         if !q.is_empty() {
-            let u = address::resolve(q, engine);
-            let site = u.starts_with(q) || address::host(&u) == q.split(['/', ':']).next().unwrap_or("");
-            hits.push(Hit::Go(u.clone(), if site { u } else { format!("{q}  \u{2014}  Search with {}", address::ENGINES[engine.min(5)].0) }));
+            if let Some(s) = &site {
+                hits.push(Hit::Go(s.search(q), format!("{q}  \u{2014}  Search {}", s.name)));
+            } else {
+                let u = address::resolve(q, engine);
+                let is_site = u.starts_with(q) || address::host(&u) == q.split(['/', ':']).next().unwrap_or("");
+                hits.push(Hit::Go(u.clone(), if is_site { u } else { format!("{q}  \u{2014}  Search with {}", address::ENGINES[engine.min(5)].0) }));
+            }
             let mut fits: Vec<_> = open.iter().filter_map(|t| Some((address::fit(q, &t.2, &t.3)?, t))).collect();
             // `open` is by last use, and this sort keeps that order between equals.
             fits.sort_by_key(|f| f.0);
             hits.extend(fits.iter().take(3).map(|f| tab(f.1)));
             // The very page typed is already open: offer that first.
             let u = address::resolve(q, engine);
-            if let Some(t) = open.iter().find(|t| address::same_page(&t.3, &u)) {
+            if let Some(t) = open.iter().find(|t| site.is_none() && address::same_page(&t.3, &u)) {
                 hits.retain(|h| !matches!(h, Hit::Tab(w, id, ..) if (*w, *id) == (t.0, t.1)));
                 hits.insert(0, tab(t));
+            }
+            if let Some(s) = address::site_key(&all, q).filter(|_| usual) {
+                hits.insert(0, Hit::Site(s.clone()));
             }
         }
         // Nothing is offered before the first letter.
         // Private windows still suggest known pages; they only never record new ones.
-        for e in if q.is_empty() { vec![] } else { app().store.suggest(q, MAX) } {
+        // From one site, a longer list is needed to find a few.
+        let n = if site.is_some() { 60 } else { MAX };
+        for e in if q.is_empty() { vec![] } else { app().store.suggest(q, n) }.into_iter().filter(|e| here(&e.url)) {
             match open.iter().find(|t| address::same_page(&t.3, &e.url)) {
                 Some(t) if hits.iter().any(|h| matches!(h, Hit::Tab(w, id, ..) if (*w, *id) == (t.0, t.1))) => {}
                 Some(t) => hits.push(tab(t)),
@@ -232,7 +320,7 @@ impl UrlBar {
         self.asked.set(n);
         // Addresses are nobody else's business, and one letter says little.
         let search = address::resolve(q, engine).starts_with(address::ENGINES[engine.min(5)].1) && q.chars().count() > 1;
-        if w.private || !search || !app().settings.borrow().suggest {
+        if w.private || !search || self.site.borrow().is_some() || !app().settings.borrow().suggest {
             return;
         }
         let Some(u) = address::suggest_url(engine, q).and_then(|u| url(&u)) else { return };
@@ -268,6 +356,7 @@ impl UrlBar {
             let Some(h) = hits.get(i) else { continue };
             let (text, u, symbol) = match h {
                 Hit::Go(u, t) => (t.clone(), u.as_str(), if t == u { "globe" } else { "magnifyingglass" }),
+                Hit::Site(s) => (format!("Search {}  \u{2014}  press Space", s.name), s.url.as_str(), "play.rectangle"),
                 // The offer comes first, so a long title cannot push it out of sight.
                 Hit::Tab(_, _, t, u) => (format!("Switch to tab  \u{2192}  {t}  \u{2014}  {}", address::pretty(u)), u.as_str(), "square.on.square"),
                 Hit::Search(t) => (t.clone(), "", "magnifyingglass"),
@@ -296,7 +385,11 @@ impl UrlBar {
     }
 
     fn go(&self, w: &Rc<Win>) {
+        if self.enter_chosen(w) {
+            return;
+        }
         let typed = self.field.stringValue().to_string();
+        let site = self.site.borrow().clone();
         let hit = self.hits.borrow().get(self.sel.get()).cloned();
         let u = match hit {
             Some(Hit::Tab(win, id, ..)) => {
@@ -309,6 +402,8 @@ impl UrlBar {
             Some(Hit::Search(t)) => format!("{}{}", address::ENGINES[app().settings.borrow().engine.min(5)].1, address::encode(&t)),
             Some(Hit::Go(u, _)) => u,
             Some(Hit::Page(e)) => e.url,
+            Some(Hit::Site(s)) => s.home(),
+            None if site.is_some() => site.map(|s| if typed.trim().is_empty() { s.home() } else { s.search(&typed) }).unwrap_or_default(),
             None if typed.trim().is_empty() => return self.close(w),
             None => address::resolve(&typed, app().settings.borrow().engine),
         };
