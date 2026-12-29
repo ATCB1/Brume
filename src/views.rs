@@ -295,6 +295,10 @@ pub trait RowEvents {
     fn draggable(&self) -> bool {
         false
     }
+    /// What a dragged row floats over. Inside its list it would be cut off at the edges.
+    fn board(&self) -> Option<Retained<Pan>> {
+        None
+    }
     /// The file this row stands for. Dragging the row drags the file instead of the row.
     fn file(&self) -> Option<std::path::PathBuf> {
         None
@@ -568,6 +572,14 @@ impl Row {
         iv.text.setFrame(rect(x + 23.0, (b.height - 17.0) / 2.0, right - x - 25.0, 17.0));
     }
 
+    /// Moves to another view without moving on screen.
+    fn hand_to(&self, to: &NSView) {
+        let r = to.convertRect_fromView(self.frame(), unsafe { self.superview() }.as_deref());
+        instantly(|| {
+            to.addSubview(self);
+            self.setFrame(r);
+        });
+    }
     fn lift(&self, up: bool) {
         if self.ivars().lifted.replace(up) != up {
             self.arrange();
@@ -581,7 +593,8 @@ impl Row {
         }
         let (start, Some(w)) = (e.locationInWindow(), self.window()) else { return };
         let me = self.retain();
-        let origin = me.frame().origin;
+        let mut origin = me.frame().origin;
+        let mut list: Option<Retained<NSView>> = None;
         let mut moved = false;
         loop {
             let Some(n) = w.nextEventMatchingMask(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp) else { break };
@@ -593,6 +606,8 @@ impl Row {
                     me.setAlphaValue(1.0);
                     pose(&me, Pose(d.scale, d.tilt), REST, motion().tabs, false);
                     me.lift(false);
+                    // Without a view, the tab was closed meanwhile.
+                    if let Some(l) = list.as_ref().filter(|_| unsafe { me.superview() }.is_some()) { me.hand_to(l) }
                     ev.dropped(p);
                     // This loop is not the app's own: left to it, the tab now and then hung for a second.
                     CATransaction::flush();
@@ -613,6 +628,11 @@ impl Row {
             }
             if !moved && ev.draggable() && far {
                 moved = true;
+                if let Some(b) = ev.board() {
+                    list = unsafe { me.superview() };
+                    me.hand_to(&b);
+                    origin = me.frame().origin;
+                }
                 layer(&me).setZPosition(100.0);
                 let d = motion().drag;
                 me.setAlphaValue(d.opacity);

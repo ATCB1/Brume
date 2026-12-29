@@ -283,6 +283,14 @@ impl Session {
         true
     }
 
+    /// Moves a tab to another workspace. The window follows the tab in use, and stays put for any other.
+    pub fn move_along(&mut self, id: Id, ws: Id) {
+        let follow = self.active() == Some(id);
+        self.move_to_ws(id, ws);
+        if follow {
+            self.activate(id);
+        }
+    }
     pub fn unsplit(&mut self, id: Id) {
         for s in &mut self.splits {
             if let Some(i) = s.tabs.iter().position(|t| *t == id) {
@@ -412,6 +420,26 @@ mod tests {
         let many: Vec<Id> = (0..60).map(|i| s.add_tab(&format!("https://{i}"), 1, None)).collect();
         s.remove(&many);
         assert_eq!((s.reopen().len(), s.tabs.len()), (60, 63));
+    }
+
+    #[test]
+    fn the_window_follows_the_tab_in_use() {
+        let mut s = Session::default();
+        let one = s.ws;
+        let two = s.add_workspace("Work", "briefcase", 1);
+        let v: Vec<Id> = (0..3).map(|i| s.add_tab(&format!("https://{i}"), one, None)).collect();
+        for t in [v[0], v[1], v[2]] {
+            s.activate(t);
+        }
+        // Another tab goes alone, and the one in use stays in view.
+        s.move_along(v[0], two);
+        assert_eq!((s.ws, s.active(), s.tab(v[0]).unwrap().ws), (one, Some(v[2]), two));
+        s.move_along(v[2], two);
+        assert_eq!((s.ws, s.active(), s.tab(v[2]).unwrap().ws), (two, Some(v[2]), two));
+        // What it left behind falls back to the tab used before it.
+        assert_eq!(s.workspaces.iter().find(|w| w.id == one).unwrap().active, Some(v[1]));
+        s.move_along(v[2], 999);
+        assert_eq!((s.ws, s.active()), (two, Some(v[2])));
     }
 
     #[test]

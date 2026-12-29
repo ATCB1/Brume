@@ -91,6 +91,8 @@ struct Ev {
 enum Drop {
     Place { section: Section, folder: Option<Id>, before: Option<Id> },
     Split { base: Id, stacked: bool, before: bool },
+    /// Another workspace, by its icon.
+    Space(Id),
 }
 
 pub fn with(win: u64, f: impl FnOnce(&Rc<Win>)) {
@@ -145,6 +147,9 @@ impl RowEvents for Ev {
     }
     fn draggable(&self) -> bool {
         matches!(self.key, Key::Tab(_))
+    }
+    fn board(&self) -> Option<Retained<Pan>> {
+        app().win(self.win).map(|w| w.side.pan.clone())
     }
     fn drag(&self, p: CGPoint) {
         if let Key::Tab(id) = self.key {
@@ -519,7 +524,9 @@ impl Sidebar {
                 r
             });
             let parent: &NSView = &parent;
-            if unsafe { row.superview() }.is_none_or(|p| !std::ptr::eq(&*p, parent)) {
+            // One in the hand is over the sidebar, and comes back by itself.
+            let away = self.held.get().is_some_and(|h| k == Key::Tab(h));
+            if !away && unsafe { row.superview() }.is_none_or(|p| !std::ptr::eq(&*p, parent)) {
                 row.removeFromSuperview();
                 parent.addSubview(&row);
                 // Placed without animation the first time, and faded in.
@@ -863,6 +870,14 @@ impl Sidebar {
         let s = w.s.borrow().clone();
         let q = self.pan.convertPoint_fromView(p, None);
         let size = self.pan.bounds().size;
+        let dot = self.dots.borrow().iter().find_map(|(ws, _, b)| {
+            let (o, b) = (b.convertPoint_fromView(p, None), b.convertRect_toView(b.bounds(), Some(&self.pan)));
+            (o.x >= 0.0 && o.y >= 0.0 && o.x < b.size.width && o.y < b.size.height).then_some((*ws, b))
+        });
+        if let Some((ws, r)) = dot {
+            // The one it is in already is no place to go.
+            return Some((Drop::Space(ws), r)).filter(|_| ws != s.ws);
+        }
         let side = app().settings.borrow().tabs;
         let (page, away) = match side {
             1 => (q.x < -10.0, q.x > size.width + 10.0),
@@ -998,9 +1013,9 @@ impl Sidebar {
 
     /// Has the other tabs move over for the one in the hand. True if that shows where it will land.
     fn make_room(&self, id: Id, t: Option<&Drop>) -> bool {
+        let new = self.held.replace(Some(id)) != Some(id);
         if !motion().drag.make_room { return false }
         let to = match t { Some(Drop::Place { section, folder, before }) => Some((*section, *folder, *before)), _ => None };
-        let new = self.held.replace(Some(id)) != Some(id);
         if self.gap.replace(to) != to || new {
             let win = self.win;
             animate(motion().tabs, move || with(win, |w| w.side.arrange(w, true)), || {});
@@ -1013,14 +1028,17 @@ impl Sidebar {
     fn show_drop(&self, w: &Rc<Win>, id: Id, p: CGPoint, row: bool) {
         let t = self.target(w, id, p);
         let clear = row && self.make_room(id, t.as_ref().map(|t| &t.0));
+        let space = matches!(t, Some((Drop::Space(_), _)));
+        // See-through over an icon, which would be hidden under it.
+        if let Some(r) = self.rows.borrow().get(&Key::Tab(id)).filter(|_| row) { r.setAlphaValue(if space { 0.3 } else { motion().drag.opacity }) }
         let c = accent(w.s.borrow().cur_ws().color).0;
         instantly(|| {
             self.mark.setHidden(t.is_none() || clear);
             if let Some((d, r)) = t {
                 self.mark.setFrame(r);
                 let split = matches!(d, Drop::Split { .. });
-                layer(&self.mark).setCornerRadius(if split { 10.0 } else { 1.5 });
-                fill(&self.mark, Some(&rgba(c, if split { 0.35 } else { 1.0 })));
+                layer(&self.mark).setCornerRadius(if split { 10.0 } else if space { 7.0 } else { 1.5 });
+                fill(&self.mark, Some(&rgba(c, if split { 0.35 } else if space { 0.5 } else { 1.0 })));
             }
         });
     }
@@ -1053,6 +1071,7 @@ impl Sidebar {
                 w.refresh(true);
                 w.take_out(id);
             }
+            Some((Drop::Space(ws), _)) => w.move_to_ws(id, ws),
             None => w.refresh(true),
         }
     }
@@ -1243,11 +1262,7 @@ fn tab_menu(w: &Rc<Win>, id: Id) -> Retained<NSMenu> {
         let f = menu("");
         for x in s.workspaces.iter().filter(|x| x.id != t.ws) {
             let to = x.id;
-            f.addItem(&plain(&x.name, move || with(win, |w| {
-                let (old, ws) = (w.active(), w.s.borrow().ws);
-                w.s.borrow_mut().move_to_ws(id, to);
-                w.after_switch(old, ws)
-            })));
+            f.addItem(&plain(&x.name, move || with(win, |w| w.move_to_ws(id, to))));
         }
         m.addItem(&submenu("Move to Workspace", &f));
     }

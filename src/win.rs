@@ -616,6 +616,18 @@ impl Win {
         self.after_switch(old, old_ws);
     }
 
+    /// Moves a tab to another workspace, and goes along if it is the one in use.
+    pub fn move_to_ws(self: &Rc<Self>, id: Id, to: Id) {
+        self.close_glance(false);
+        let (old, ws) = (self.active(), self.s.borrow().ws);
+        self.s.borrow_mut().move_along(id, to);
+        self.after_switch(old, ws);
+        if self.s.borrow().ws == ws {
+            let name = self.s.borrow().workspaces.iter().find(|w| w.id == to).map(|w| w.name.clone());
+            self.toast(&format!("Moved to {}", name.unwrap_or_default()));
+        }
+    }
+
     /// Loads an address in an existing tab.
     pub fn navigate(self: &Rc<Self>, id: Id, u: &str) {
         if let Some(t) = self.s.borrow_mut().tab_mut(id) {
