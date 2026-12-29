@@ -78,17 +78,21 @@ pub fn rgba(c: [f64; 3], a: f64) -> Retained<NSColor> {
 fn vivid(c: [f64; 3]) -> f64 {
     c.iter().fold(0.0, |m: f64, v| m.max(*v)) - c.iter().fold(1.0, |m: f64, v| m.min(*v))
 }
+/// How much of a hue the eye finds in a colour, from 0 to 1. Nearly black ones have one on paper, but nobody sees it.
+fn hue(c: [f64; 3]) -> f64 {
+    let top = c.iter().fold(0.0, |m: f64, v| m.max(*v));
+    if top > 0.0 { vivid(c) / top * (top / 0.25).min(1.0) } else { 0.0 }
+}
+/// What a page without a colour goes by.
+pub const BLACK: [f64; 3] = [0.0; 3];
 /// The colour a page goes by: the one it names or its background, or its icon's when it is black, white or gray itself.
-pub fn main_color(named: Option<[f64; 3]>, back: Option<[f64; 3]>, icon: Option<[f64; 3]>) -> Option<[f64; 3]> {
-    let own = [named, back];
-    own.into_iter().flatten().find(|c| vivid(*c) >= 0.1).or(icon).or(named).or(back)
+pub fn main_color(named: Option<[f64; 3]>, back: Option<[f64; 3]>, icon: Option<[f64; 3]>) -> [f64; 3] {
+    [named, back].into_iter().flatten().find(|c| hue(*c) >= 0.2).or(icon).unwrap_or(BLACK)
 }
 /// The same colour, quiet enough to be around a page all day, and never far from the window's own shade.
 pub fn muted(c: [f64; 3], dark: bool) -> [f64; 3] {
     let top = c.iter().fold(0.0, |m: f64, v| m.max(*v));
-    let full = if top > 0.0 { vivid(c) / top } else { 0.0 };
-    // Nearly black colours have a hue on paper, but nobody sees it.
-    let full = full * (top / 0.25).min(1.0);
+    let full = hue(c);
     let (much, plain, lit) = if dark { ((full * 0.75).min(0.55), 0.12, 0.34) } else { ((full * 0.4).min(0.26), 0.93, 0.9) };
     let v = plain + (lit - plain) * (much / 0.2).min(1.0);
     c.map(|x| if vivid(c) > 0.0 { v * (1.0 - much * (top - x) / vivid(c)) } else { v })
@@ -507,9 +511,13 @@ mod tests {
     #[test]
     fn the_frame_goes_by_the_page_but_stays_quiet() {
         let (white, black, red, navy) = ([1.0; 3], [0.06; 3], [1.0, 0.0, 0.2], [0.04, 0.12, 0.36]);
-        assert_eq!(main_color(Some(white), Some(navy), Some(red)), Some(navy), "the page is blue, whatever its icon");
-        assert_eq!(main_color(Some(black), Some(black), Some(red)), Some(red));
-        assert_eq!((main_color(None, Some(white), None), main_color(None, None, None)), (Some(white), None));
+        assert_eq!(main_color(Some(white), Some(navy), Some(red)), navy, "the page is blue, whatever its icon");
+        assert_eq!(main_color(Some(black), Some(black), Some(red)), red);
+        // GitHub's two are blue on paper only.
+        let hub = [[0x1e, 0x23, 0x27], [0x0d, 0x11, 0x17]].map(|c| c.map(|v| v as f64 / 255.0));
+        for (named, back) in [(None, Some(white)), (Some(black), Some(white)), (Some(hub[0]), Some(hub[1])), (None, None)] {
+            assert_eq!(main_color(named, back, None), BLACK, "no colour anywhere");
+        }
         for c in [red, navy, white, black, [0.0; 3], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.1, 0.0, 0.0]] {
             let (d, l) = (muted(c, true), muted(c, false));
             assert!(d.iter().all(|v| (0.05..=0.341).contains(v)) && vivid(d) < 0.2, "{c:?} {d:?}");

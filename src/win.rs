@@ -421,7 +421,7 @@ impl Win {
         if self.private || !app().settings.borrow().page_color { return None }
         let l = self.active_live().filter(|l| l.kind != Kind::Internal)?;
         let (named, back) = unsafe { (l.web.themeColor(), l.web.underPageBackgroundColor()) };
-        main_color(named.and_then(|c| parts(&c)), parts(&back), app().icon(&l.url()?).and_then(|i| icon_color(&i)))
+        Some(main_color(named.and_then(|c| parts(&c)), parts(&back), app().icon(&l.url()?).and_then(|i| icon_color(&i))))
     }
     /// Has the window follow the page once it has made up its mind: while a site loads its colour changes a few times.
     fn follow_page(self: &Rc<Self>) {
@@ -434,8 +434,11 @@ impl Win {
     }
     /// Colours everything around the page.
     fn paint_frame(&self, anim: bool) {
-        let (dark, tint) = (is_dark(&self.root), app().settings.borrow().tint);
+        let (dark, tint, k) = (is_dark(&self.root), app().settings.borrow().tint, self.look());
+        // Dark text can't be read on black, so with tabs or a bar on it a light window stays light.
+        let black = tint > 0.0 && (dark || k.hide.0 && (k.hide.1 || !k.bar));
         let (a, z) = match self.tone.get() {
+            Some(BLACK) if black => (rgba(BLACK, 1.0), rgba(BLACK, 1.0)),
             // One colour all around: a gradient would be another colour at the far corner than the page.
             Some(c) => { let c = rgba(muted(c, dark), 1.0 - (-1.8 * tint).exp()); (c.clone(), c) }
             None => {
@@ -1330,6 +1333,7 @@ impl Win {
         app().settings.borrow_mut().compact = self.compact.get();
         app().save_settings();
         self.animate_layout();
+        self.paint_frame(true);
     }
     /// Turns see-through panels on or off, in every window.
     pub fn toggle_glass(self: &Rc<Self>) {
