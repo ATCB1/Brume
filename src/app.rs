@@ -281,7 +281,6 @@ impl App {
         let level = pressure();
         let mins = self.settings.borrow().sleep_minutes;
         for w in self.wins() {
-            w.check_sound();
             w.sleep_idle(mins, level);
             if self.downloads.borrow().iter().any(|d| d.state == "running") {
                 w.refresh_downloads();

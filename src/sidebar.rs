@@ -4,7 +4,8 @@ use crate::app::app;
 use crate::model::{Folder, Id, Section, Session, Split, Tab};
 use crate::motion::{self, motion};
 use crate::util::*;
-use crate::views::{Btn, Pan, Row, RowData, RowEvents, panel};
+use crate::views::{Btn, Pan, Row, RowData, RowEvents, Slide, panel};
+use crate::web::Kind;
 use crate::win::{Lights, Win};
 use objc2::DefinedClass;
 use objc2::rc::Retained;
@@ -130,15 +131,18 @@ impl RowEvents for Ev {
             with(self.win, |w| w.close_tab(id, false))
         }
     }
-    fn audio(&self) {
+    fn mute(&self) {
         if let Key::Tab(id) = self.key {
-            with(self.win, |w| {
-                if let Some(l) = w.live(id) {
-                    unsafe { l.web.pauseAllMediaPlaybackWithCompletionHandler(None) };
-                    l.audio.set(false);
-                    w.refresh(false)
-                }
-            })
+            with(self.win, |w| w.toggle_mute(id))
+        }
+    }
+    fn loud(&self) -> f64 {
+        let Key::Tab(id) = self.key else { return 1.0 };
+        app().win(self.win).and_then(|w| w.s.borrow().tab(id).map(|t| t.loud())).unwrap_or(1.0)
+    }
+    fn set_loud(&self, v: f64) {
+        if let Key::Tab(id) = self.key {
+            with(self.win, |w| w.set_loud(id, v))
         }
     }
     fn menu(&self) -> Option<Retained<NSMenu>> {
@@ -176,7 +180,6 @@ impl RowEvents for Grip {
         }
     }
     fn close(&self) {}
-    fn audio(&self) {}
     fn menu(&self) -> Option<Retained<NSMenu>> {
         let (m, win, id) = (menu(""), self.0, self.1);
         m.addItem(&plain("Take Out of Split", on(win, id, |w, id| w.take_out(id))));
@@ -507,7 +510,7 @@ impl Sidebar {
                     asleep: l.is_none(),
                     // Animating a row nobody sees would keep the screen drawing.
                     loading: (t.section == Section::Essential || t.ws == s.ws) && l.as_ref().is_some_and(|l| unsafe { l.web.isLoading() }),
-                    audio: l.as_ref().is_some_and(|l| l.audio.get()),
+                    sound: t.speaker(l.as_ref().is_some_and(|l| l.audio.get())),
                     tile: t.section == Section::Essential,
                     mini: thin || strip && t.section == Section::Pinned,
                     header: false,
@@ -1346,6 +1349,10 @@ fn tab_menu(w: &Rc<Win>, id: Id) -> Retained<NSMenu> {
     } else if s.active().is_some_and(|a| a != id) {
         add("Split with Current Tab", |w, id| if let Some(a) = w.active() { w.split(a, id, None) });
     }
+    if t.muted || w.live(id).is_some_and(|l| l.kind == Kind::Web) {
+        add(if t.muted { "Unmute Tab" } else { "Mute Tab" }, |w, id| w.toggle_mute(id));
+        m.addItem(&volume_item(win, id, t.loud()));
+    }
     if w.live(id).is_some() {
         add("Put to Sleep", |w, id| w.try_sleep(id, true));
     }
@@ -1362,6 +1369,19 @@ fn tab_menu(w: &Rc<Win>, id: Id) -> Retained<NSMenu> {
     line();
     layout_items(&m, w);
     m
+}
+
+/// The volume of a tab, for menus.
+fn volume_item(win: u64, id: Id, now: f64) -> Retained<NSMenuItem> {
+    let i = plain("Volume", || {});
+    let v = Pan::new(rect(0.0, 0.0, 210.0, 24.0));
+    let l = label(13.0, false);
+    l.setStringValue(&ns("Volume"));
+    l.setFrame(rect(14.0, 3.0, 56.0, 17.0));
+    v.addSubview(&l);
+    v.addSubview(&Slide::new("Volume of this tab", now, rect(74.0, 3.0, 122.0, 18.0), move |x| with(win, |w| w.set_loud(id, x))));
+    i.setView(Some(&v));
+    i
 }
 
 fn on_folder(win: u64, f: impl Fn(&Rc<Win>) + 'static) -> impl Fn() + 'static {

@@ -16,6 +16,7 @@ This is a fork of [MufinKing/Brume](https://github.com/MufinKing/Brume), based o
 - **Split pages you can pick up.** Drag a page by its handle to put it beside, above or below the others. With Fluid the page itself lifts, and the others make room while you hold it. Drag a tab along the line it shares in the sidebar to swap the pages.
 - **See-through panels.** The address bar, compact mode's tabs and the other floating panels can be solid, look like macOS (the default), or be frosted glass with sliders for tint, transparency, blur and noise. Web pages always stay solid. `⌥⌘G` turns it off and on.
 - **A window that goes with the page.** The frame around the page, and the sidebar with it, take on the color of the site you are on, muted. Sites that are plain black or white lend the color of their icon, and with no color there either the frame is black. Prefer the workspace's own color? **Settings > Appearance > Window color**.
+- **A volume for each tab.** Hold the pointer on a tab's speaker and a slider comes out beside it. Click the speaker to mute the tab. Both are in the tab's right-click menu too, stay with the tab, and leave the page's own volume alone. Sound made without a player, as in some games, may only go by the mute.
 - **Search a site from the address bar.** Type `yt` and a space to search YouTube. Add shortcuts for other sites in **Settings > Search**.
 - **Drop a tab on a workspace's icon** to move it there. If it is the tab you are using, the window goes along, also when you move it from the menu.
 - **Open Link in New Tab comes first** when you right-click a link, and Open Link, which a click does anyway, is left out. There is a switch for it in **Settings > Tabs**.
@@ -25,6 +26,7 @@ This is a fork of [MufinKing/Brume](https://github.com/MufinKing/Brume), based o
 - The Dock menu was as wide as the longest page title.
 - In compact mode, the tabs did not open when a quick pointer shot past the window's edge onto another screen.
 - In compact mode, the window buttons hopped and lagged behind the sidebar.
+- The speaker on a tab paused the page instead of muting it, then disappeared, so there was no way back. It now mutes, stays while the tab is muted, and shows up as soon as a page makes a sound.
 - YouTube's volume slider froze or showed half a dot while you dragged it. This is a bug of WebKit in macOS 27.3, which Brume now works around.
 - Error messages in the settings were gray instead of red.
 

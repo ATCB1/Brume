@@ -2,7 +2,7 @@
 use crate::app::app;
 use crate::bar::{FindBar, Switcher, UrlBar};
 use crate::downloads::Downloads;
-use crate::model::{Id, Section, Session, Split};
+use crate::model::{Id, Section, Session, Split, Tab};
 use crate::motion::{self, Curve, Pose, motion, pop};
 use crate::sidebar::Sidebar;
 use crate::store::Glass;
@@ -530,6 +530,8 @@ impl Win {
         let ws = self.s.borrow().tab(id).map(|t| t.ws).unwrap_or(self.s.borrow().ws);
         let c = web::config(self, u, ws)?;
         let l = web::make(self, id, kind(u), &c);
+        let (v, muted) = self.s.borrow().tab(id).map_or((1.0, false), |t| (t.volume, t.muted));
+        if muted || v != 1.0 { l.set_sound(v, muted) }
         self.lives.borrow_mut().insert(id, l.clone());
         self.paint_live(&l);
         Some(l)
@@ -851,6 +853,10 @@ impl Win {
                 self.refresh(false);
                 app().ext.tab_changed(self, id, WKWebExtensionTabChangedProperties::URL);
             }
+            "_isPlayingAudio" => {
+                let on = l.audible();
+                if l.audio.replace(on) != on { self.refresh(false) }
+            }
             "themeColor" | "underPageBackgroundColor" => if self.active() == Some(id) { self.follow_page() },
             _ => self.side.refresh_nav(self),
         }
@@ -951,13 +957,25 @@ impl Win {
         v
     }
 
-    pub fn check_sound(self: &Rc<Self>) {
-        for (_, l) in self.lives() {
-            let on = l.audible();
-            if l.audio.replace(on) != on {
-                self.refresh(false);
-            }
-        }
+    /// Mutes a tab, or has it play as loud as before.
+    pub fn toggle_mute(self: &Rc<Self>, id: Id) {
+        self.change_sound(id, |t| t.mute(!t.muted));
+    }
+    pub fn set_loud(self: &Rc<Self>, id: Id, v: f64) {
+        self.change_sound(id, |t| t.set_loud(v));
+    }
+    fn change_sound(self: &Rc<Self>, id: Id, f: impl FnOnce(&mut Tab)) {
+        let (was, t) = {
+            let mut s = self.s.borrow_mut();
+            let Some(t) = s.tab_mut(id) else { return };
+            let was = t.speaker(true);
+            f(t);
+            (was, t.clone())
+        };
+        if let Some(l) = self.live(id) { l.set_sound(t.volume, t.muted) }
+        app().touch();
+        // A moving slider only bothers the sidebar when its speaker changes.
+        if t.speaker(true) != was { self.refresh(false) }
     }
 
     /// Puts tabs to sleep when unused for `mins`, or sooner when macOS reports memory pressure.
@@ -1751,6 +1769,25 @@ impl Live {
     pub fn audible(&self) -> bool {
         let has: bool = unsafe { msg_send![&self.web, respondsToSelector: objc2::sel!(_isPlayingAudio)] };
         has && unsafe { msg_send![&self.web, _isPlayingAudio] }
+    }
+
+    /// Sets how loud the page may get on top of its own volume, and silences it. WebKit does both by itself, and
+    /// goes on doing so on the next page.
+    pub fn set_sound(&self, volume: f64, muted: bool) {
+        let has = |s| self.web.respondsToSelector(s);
+        unsafe {
+            if has(objc2::sel!(_setPageMuted:)) && has(objc2::sel!(_mediaMutedState)) {
+                // The first bit is for sound, the others for the camera, the microphone and the screen.
+                let was: usize = msg_send![&self.web, _mediaMutedState];
+                let _: () = msg_send![&self.web, _setPageMuted: was & !1 | muted as usize];
+            } else if muted {
+                self.web.pauseAllMediaPlaybackWithCompletionHandler(None);
+            }
+            if has(objc2::sel!(_setMediaVolumeForTesting:)) {
+                // To the ear, half of the strength is much more than half as loud.
+                let _: () = msg_send![&self.web, _setMediaVolumeForTesting: (volume * volume) as f32];
+            }
+        }
     }
 
     /// Runs a script in a world the page cannot see. `done` gets the result if it is text.

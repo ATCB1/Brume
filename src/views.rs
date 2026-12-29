@@ -112,6 +112,7 @@ pub struct BtnIvars {
     off: Cell<bool>,
     on: Cell<bool>,
     hover: Cell<bool>,
+    over: OnceCell<Box<dyn Fn()>>,
 }
 define_class!(
     /// Icon button with a soft hover background.
@@ -136,7 +137,7 @@ define_class!(
         #[unsafe(method(updateTrackingAreas))]
         fn areas(&self) { track(self) }
         #[unsafe(method(mouseEntered:))]
-        fn enter(&self, _e: &NSEvent) { self.ivars().hover.set(true); fade(self); self.paint(false) }
+        fn enter(&self, _e: &NSEvent) { self.ivars().hover.set(true); fade(self); self.paint(false); if let Some(f) = self.ivars().over.get() { f() } }
         #[unsafe(method(mouseExited:))]
         fn exit(&self, _e: &NSEvent) { self.ivars().hover.set(false); fade(self); self.paint(false) }
         #[unsafe(method(mouseDown:))]
@@ -165,7 +166,7 @@ impl Btn {
         let icon = NSImageView::new(mtm());
         icon.setImage(symbol(symbol_name, size).as_deref());
         icon.setContentTintColor(Some(&NSColor::labelColor()));
-        let iv = BtnIvars { icon, sym: RefCell::new((symbol_name.into(), size)), badge: label(8.5, true), text: label(12.0, false), act: RefCell::new(Some(std::rc::Rc::new(act))), menu: OnceCell::new(), off: Cell::new(false), on: Cell::new(false), hover: Cell::new(false) };
+        let iv = BtnIvars { icon, sym: RefCell::new((symbol_name.into(), size)), badge: label(8.5, true), text: label(12.0, false), act: RefCell::new(Some(std::rc::Rc::new(act))), menu: OnceCell::new(), off: Cell::new(false), on: Cell::new(false), hover: Cell::new(false), over: OnceCell::new() };
         let this = Self::alloc(mtm()).set_ivars(iv);
         let v: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 28.0, 28.0)] };
         layer(&v).setCornerRadius(7.0);
@@ -190,6 +191,10 @@ impl Btn {
     }
     pub fn set_menu(&self, f: impl Fn() -> Retained<NSMenu> + 'static) {
         let _ = self.ivars().menu.set(Box::new(f));
+    }
+    /// Runs when the pointer comes in.
+    pub fn set_over(&self, f: impl Fn() + 'static) {
+        let _ = self.ivars().over.set(Box::new(f));
     }
     pub fn set_image(&self, i: Option<&NSImage>, tint: bool) {
         self.ivars().icon.setImage(i);
@@ -386,7 +391,8 @@ pub struct RowData {
     pub visible: bool,
     pub asleep: bool,
     pub loading: bool,
-    pub audio: bool,
+    /// The speaker on the right, if any.
+    pub sound: &'static str,
     pub tile: bool,
     /// Only the icon shows, for tabs in a narrow sidebar and pinned ones on top.
     pub mini: bool,
@@ -400,10 +406,101 @@ pub struct RowData {
     pub note: &'static str,
 }
 
+/// How wide the volume in a tab is.
+const LEVEL: CGFloat = 76.0;
+
+pub struct SlideIvars {
+    at: Cell<f64>,
+    act: Box<dyn Fn(f64)>,
+    /// The groove, the part of it that is on, and the knob.
+    parts: [Retained<CALayer>; 3],
+}
+define_class!(
+    /// A slider from 0 to 1. The one of macOS is a SwiftUI view inside, which is a lot for a tab.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "BrumeSlide"]
+    #[ivars = SlideIvars]
+    pub struct Slide;
+    unsafe impl NSObjectProtocol for Slide {}
+    impl Slide {
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn moves(&self) -> bool { false }
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn first(&self, _e: Option<&NSEvent>) -> bool { true }
+        #[unsafe(method(mouseDown:))]
+        fn down(&self, e: &NSEvent) { self.follow(e) }
+        #[unsafe(method(mouseDragged:))]
+        fn dragged(&self, e: &NSEvent) { self.follow(e) }
+        #[unsafe(method(mouseUp:))]
+        fn up(&self, _e: &NSEvent) {}
+        #[unsafe(method(setFrameSize:))]
+        fn size(&self, s: CGSize) {
+            let _: () = unsafe { msg_send![super(self), setFrameSize: s] };
+            self.arrange();
+        }
+        #[unsafe(method_id(accessibilityValue))]
+        fn ax_value(&self) -> Option<Retained<objc2::runtime::AnyObject>> { Some(NSNumber::new_f64(self.ivars().at.get()).into()) }
+        #[unsafe(method(accessibilityPerformIncrement))]
+        fn ax_more(&self) -> bool { self.go(self.ivars().at.get() + 0.1); true }
+        #[unsafe(method(accessibilityPerformDecrement))]
+        fn ax_less(&self) -> bool { self.go(self.ivars().at.get() - 0.1); true }
+    }
+);
+impl Slide {
+    /// Says where it is while it moves.
+    pub fn new(tip: &str, now: f64, r: CGRect, act: impl Fn(f64) + 'static) -> Retained<Self> {
+        let parts = [CALayer::new(), CALayer::new(), CALayer::new()];
+        let this = Self::alloc(mtm()).set_ivars(SlideIvars { at: Cell::new(now), act: Box::new(act), parts });
+        let v: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: r] };
+        for (p, r) in v.ivars().parts.iter().zip([1.5, 1.5, 5.0]) {
+            p.setCornerRadius(r);
+            layer(&v).addSublayer(p);
+        }
+        v.ivars().parts[2].setBackgroundColor(Some(&white(1.0, 1.0).CGColor()));
+        v.ivars().parts[2].setShadowOpacity(0.35);
+        v.ivars().parts[2].setShadowRadius(1.0);
+        v.ivars().parts[2].setShadowOffset(CGSize::new(0.0, -0.5));
+        v.setAccessibilityElement(true);
+        v.setAccessibilityRole(Some(unsafe { NSAccessibilitySliderRole }));
+        v.setAccessibilityLabel(Some(&ns(tip)));
+        v.arrange();
+        v
+    }
+    /// Moves the knob without telling.
+    pub fn show(&self, at: f64) {
+        if self.ivars().at.replace(at) != at { self.arrange() }
+    }
+    fn go(&self, at: f64) {
+        self.show(at.clamp(0.0, 1.0));
+        (self.ivars().act)(self.ivars().at.get());
+    }
+    fn follow(&self, e: &NSEvent) {
+        let x = self.convertPoint_fromView(e.locationInWindow(), None).x;
+        self.go((x - 5.0) / (self.bounds().size.width - 10.0).max(1.0));
+    }
+    fn arrange(&self) {
+        let (b, [all, on, knob]) = (self.bounds().size, &self.ivars().parts);
+        let (x, y, base) = ((b.width - 10.0) * self.ivars().at.get(), (b.height / 2.0).round(), if is_dark(self) { 1.0 } else { 0.0 });
+        instantly(|| {
+            all.setFrame(rect(0.0, y - 1.5, b.width, 3.0));
+            on.setFrame(rect(0.0, y - 1.5, x + 5.0, 3.0));
+            knob.setFrame(rect(x, y - 5.0, 10.0, 10.0));
+            all.setBackgroundColor(Some(&white(base, 0.2).CGColor()));
+            on.setBackgroundColor(Some(&white(base, 0.65).CGColor()));
+        });
+    }
+}
+
 pub trait RowEvents {
     fn click(&self);
     fn close(&self);
-    fn audio(&self);
+    fn mute(&self) {}
+    /// How loud it is, from 0 to 1.
+    fn loud(&self) -> f64 {
+        1.0
+    }
+    fn set_loud(&self, _v: f64) {}
     fn double(&self) {}
     fn menu(&self) -> Option<Retained<NSMenu>>;
     /// A drag begins, from where the button went down. True if something else than the row is in the hand.
@@ -434,6 +531,8 @@ pub struct RowIvars {
     text: Retained<NSTextField>,
     close: OnceCell<Retained<Btn>>,
     sound: OnceCell<Retained<Btn>>,
+    /// Its volume, only there while the pointer is.
+    level: RefCell<Option<Retained<Slide>>>,
     data: RefCell<RowData>,
     ev: std::rc::Rc<dyn RowEvents>,
     hover: Cell<bool>,
@@ -465,14 +564,14 @@ define_class!(
         #[unsafe(method_id(hitTest:))]
         fn hit(&self, p: CGPoint) -> Option<Retained<NSView>> {
             let v: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: p] };
-            v.map(|v| if v.isKindOfClass(<Btn as objc2::ClassType>::class()) { v } else { self.retain().into_super() })
+            v.map(|v| if v.isKindOfClass(<Btn as objc2::ClassType>::class()) || v.isKindOfClass(<Slide as objc2::ClassType>::class()) { v } else { self.retain().into_super() })
         }
         #[unsafe(method(updateTrackingAreas))]
         fn areas(&self) { track(self) }
         #[unsafe(method(mouseEntered:))]
         fn enter(&self, _e: &NSEvent) { self.ivars().hover.set(true); fade(self); self.paint() }
         #[unsafe(method(mouseExited:))]
-        fn exit(&self, _e: &NSEvent) { self.ivars().hover.set(false); fade(self); self.paint() }
+        fn exit(&self, _e: &NSEvent) { self.ivars().hover.set(false); fade(self); self.hide_level(); self.paint() }
         #[unsafe(method(mouseDown:))]
         fn down(&self, e: &NSEvent) { self.track_mouse(e) }
         #[unsafe(method(otherMouseUp:))]
@@ -498,7 +597,7 @@ impl Row {
         let icon = NSImageView::new(mtm());
         icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         layer(&icon).setCornerRadius(3.0);
-        let iv = RowIvars { icon, text: label(13.0, false), close: OnceCell::new(), sound: OnceCell::new(), data: RefCell::new(RowData { text: "\0".into(), ..Default::default() }), ev: ev.clone(), hover: Cell::new(false), glide: RefCell::default(), glides: Cell::new(0), lifted: Cell::new(false) };
+        let iv = RowIvars { icon, text: label(13.0, false), close: OnceCell::new(), sound: OnceCell::new(), level: RefCell::new(None), data: RefCell::new(RowData { text: "\0".into(), ..Default::default() }), ev: ev.clone(), hover: Cell::new(false), glide: RefCell::default(), glides: Cell::new(0), lifted: Cell::new(false) };
         let this = Self::alloc(mtm()).set_ivars(iv);
         let v: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 0.0, 0.0)] };
         layer(&v).setCornerRadius(9.0);
@@ -508,7 +607,13 @@ impl Row {
         v.addSubview(&v.ivars().text);
         let e = ev.clone();
         let close = Btn::new("xmark", 9.0, ev.close_tip(), move || e.close());
-        let sound = Btn::new("speaker.wave.2.fill", 10.0, "Pause sound", move || ev.audio());
+        let sound = Btn::new("speaker.wave.2.fill", 10.0, "Mute tab", move || ev.mute());
+        let me = Weak::from_retained(&v);
+        // Only for a pointer that stays, not for one on its way to the close button.
+        sound.set_over(move || {
+            let me = me.clone();
+            later(0.15, move || if let Some(r) = me.load() { r.show_level() })
+        });
         for b in [&close, &sound] {
             b.setHidden(true);
             v.addSubview(b);
@@ -533,7 +638,13 @@ impl Row {
             iv.text.setStringValue(&ns(&d.text));
             self.setToolTip(Some(&ns(&d.text)));
         }
-        let state = [(d.selected, ", selected"), (d.asleep, ", asleep")].iter().filter(|x| x.0).map(|x| x.1).collect::<String>();
+        let muted = d.sound == "speaker.slash.fill";
+        if was.sound != d.sound && let Some(b) = iv.sound.get().filter(|_| !d.sound.is_empty()) {
+            b.set_symbol(d.sound, 10.0);
+            b.set_tip(if muted { "Unmute tab" } else { "Mute tab" });
+        }
+        if let Some(s) = &*iv.level.borrow() { s.show(iv.ev.loud()) }
+        let state = [(d.selected, ", selected"), (d.asleep, ", asleep"), (muted, ", muted")].iter().filter(|x| x.0).map(|x| x.1).collect::<String>();
         self.setAccessibilityLabel(Some(&ns(&format!("{}{}{state}", d.text, d.note))));
         match &d.icon {
             Some(i) => {
@@ -671,7 +782,7 @@ impl Row {
             iv.icon.setHidden(false);
             iv.icon.setFrame(rect((b.width - s) / 2.0, (b.height - s) / 2.0, s, s));
             // Small, in the corner, so the icon stays clickable.
-            sound.setHidden(!d.audio || d.tile);
+            sound.setHidden(d.sound.is_empty());
             sound.setFrame(rect(b.width - 15.0, 0.0, 15.0, 15.0));
             return;
         }
@@ -685,12 +796,37 @@ impl Row {
             close.setFrame(rect(right - 22.0, (b.height - 22.0) / 2.0, 22.0, 22.0));
             right -= 24.0;
         }
-        sound.setHidden(!d.audio);
-        if d.audio {
+        sound.setHidden(d.sound.is_empty());
+        if !d.sound.is_empty() {
             sound.setFrame(rect(right - 22.0, (b.height - 22.0) / 2.0, 22.0, 22.0));
             right -= 24.0;
         }
+        if let Some(s) = &*iv.level.borrow() {
+            s.setHidden(d.sound.is_empty());
+            if !d.sound.is_empty() {
+                s.setFrame(rect(right - LEVEL, (b.height - 18.0) / 2.0, LEVEL, 18.0));
+                right -= LEVEL + 4.0;
+            }
+        }
         iv.text.setFrame(rect(x + 23.0, (b.height - 17.0) / 2.0, right - x - 25.0, 17.0));
+    }
+
+    /// Puts the volume beside the speaker while the pointer is on it. In a narrow tab it is only in the menu.
+    fn show_level(&self) {
+        let iv = self.ivars();
+        let fits = { let d = iv.data.borrow(); !(d.sound.is_empty() || d.tile || d.mini) && self.bounds().size.width >= LEVEL + 90.0 };
+        if !fits || iv.level.borrow().is_some() || !iv.sound.get().is_some_and(|b| b.ivars().hover.get()) { return }
+        let ev = iv.ev.clone();
+        let s = Slide::new("Volume of this tab", iv.ev.loud(), rect(0.0, 0.0, LEVEL, 18.0), move |v| ev.set_loud(v));
+        fade(self);
+        self.addSubview(&s);
+        iv.level.replace(Some(s));
+        self.arrange();
+    }
+    fn hide_level(&self) {
+        let Some(s) = self.ivars().level.take() else { return };
+        s.removeFromSuperview();
+        self.arrange();
     }
 
     fn lift(&self, up: bool) {

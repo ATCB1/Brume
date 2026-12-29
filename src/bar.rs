@@ -80,7 +80,6 @@ impl RowEvents for Pick {
         })
     }
     fn close(&self) {}
-    fn audio(&self) {}
     fn menu(&self) -> Option<Retained<NSMenu>> {
         None
     }
@@ -439,7 +438,6 @@ impl RowEvents for Choose {
         })
     }
     fn close(&self) {}
-    fn audio(&self) {}
     fn menu(&self) -> Option<Retained<NSMenu>> {
         None
     }

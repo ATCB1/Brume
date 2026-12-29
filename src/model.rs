@@ -29,9 +29,42 @@ pub struct Tab {
     /// Logical clock of the last activation: larger is more recent.
     #[serde(default)]
     pub used: u64,
+    /// How loud its pages may get, from 0 to 1, on top of their own volume.
+    #[serde(default = "full", skip_serializing_if = "is_full")]
+    pub volume: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+}
+fn full() -> f64 {
+    1.0
+}
+fn is_full(v: &f64) -> bool {
+    *v == 1.0
 }
 
 impl Tab {
+    /// Where its volume slider stands.
+    pub fn loud(&self) -> f64 {
+        if self.muted { 0.0 } else { self.volume.clamp(0.0, 1.0) }
+    }
+    /// Moves the slider. All the way down is muted, and moving it again is not.
+    pub fn set_loud(&mut self, v: f64) {
+        (self.volume, self.muted) = (v.clamp(0.0, 1.0), v < 0.01);
+    }
+    /// Turned down to next to nothing, a tab would seem to stay muted.
+    pub fn mute(&mut self, on: bool) {
+        self.muted = on;
+        if !on && self.volume < 0.1 { self.volume = 0.5 }
+    }
+    /// The symbol in the sidebar, if there is something to show.
+    pub fn speaker(&self, playing: bool) -> &'static str {
+        match () {
+            _ if self.muted => "speaker.slash.fill",
+            _ if !playing => "",
+            _ if self.volume < 0.5 => "speaker.wave.1.fill",
+            _ => "speaker.wave.2.fill",
+        }
+    }
     pub fn label(&self) -> &str {
         match &self.custom_title {
             Some(t) if !t.is_empty() => t,
@@ -152,7 +185,7 @@ impl Session {
 
     pub fn add_tab(&mut self, url: &str, ws: Id, after: Option<Id>) -> Id {
         let id = self.new_id();
-        let tab = Tab { id, url: url.into(), title: String::new(), custom_title: None, section: Section::Normal, ws, folder: None, home: None, used: 0 };
+        let tab = Tab { id, url: url.into(), title: String::new(), custom_title: None, section: Section::Normal, ws, folder: None, home: None, used: 0, volume: 1.0, muted: false };
         // Links opened from a tab go right after it; everything else goes on top, as in Zen.
         let at = after
             .and_then(|a| self.tabs.iter().position(|t| t.id == a && t.section == Section::Normal))
@@ -448,6 +481,33 @@ impl Session {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_muted_tab_can_be_heard_again() {
+        let mut s = Session::default();
+        let (a, b) = (s.add_tab("https://a", 1, None), s.add_tab("https://b", 1, None));
+        let t = s.tab_mut(a).unwrap();
+        assert_eq!((t.speaker(false), t.speaker(true)), ("", "speaker.wave.2.fill"));
+        t.set_loud(0.4);
+        t.mute(true);
+        // There to be clicked, whether the page plays or not.
+        assert_eq!((t.loud(), t.speaker(false)), (0.0, "speaker.slash.fill"));
+        t.mute(false);
+        assert_eq!((t.loud(), t.speaker(true)), (0.4, "speaker.wave.1.fill"));
+        // Down to nothing with the slider, then up with the button or the slider.
+        t.set_loud(0.0);
+        assert!(t.muted);
+        t.mute(false);
+        assert_eq!(t.loud(), 0.5);
+        t.mute(true);
+        t.set_loud(0.7);
+        assert_eq!((t.muted, t.loud()), (false, 0.7));
+        t.mute(true);
+        let v = serde_json::to_value(&s).unwrap();
+        let of = |id: Id| v["tabs"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap().clone();
+        assert!(of(b).get("volume").is_none() && of(b).get("muted").is_none(), "only what was changed is kept");
+        let back: (Tab, Tab) = (serde_json::from_value(of(a)).unwrap(), serde_json::from_value(of(b)).unwrap());
+        assert_eq!((back.0.volume, back.0.muted, back.1.volume, back.1.muted), (0.7, true, 1.0, false));
+    }
     #[test]
     fn closing_returns_to_last_used() {
         let mut s = Session::default();

@@ -143,7 +143,12 @@ pub fn kind(u: &str) -> Kind {
     }
 }
 
-const KEYS: [&str; 8] = ["title", "URL", "estimatedProgress", "loading", "canGoBack", "canGoForward", "themeColor", "underPageBackgroundColor"];
+const KEYS: [&str; 9] = ["title", "URL", "estimatedProgress", "loading", "canGoBack", "canGoForward", "themeColor", "underPageBackgroundColor", "_isPlayingAudio"];
+/// The keys this macOS has. The last one is private.
+fn keys(web: &WKWebView) -> impl Iterator<Item = &'static str> {
+    let all = web.respondsToSelector(objc2::sel!(_isPlayingAudio));
+    KEYS.into_iter().filter(move |k| all || !k.starts_with('_'))
+}
 
 /// Apple calls separate pools pointless since they "no longer have any effect". Measured, they do.
 #[allow(deprecated)]
@@ -241,7 +246,7 @@ pub fn make(win: &Win, id: Id, k: Kind, c: &WKWebViewConfiguration) -> Rc<Live> 
         web.setAllowsBackForwardNavigationGestures(true);
         web.setAllowsMagnification(true);
         web.setInspectable(k != Kind::Internal);
-        for key in KEYS {
+        for key in keys(&web) {
             web.addObserver_forKeyPath_options_context(&del, &ns(key), NSKeyValueObservingOptions::New, std::ptr::null_mut());
         }
         let pane = Pan::new(rect(0.0, 0.0, 800.0, 600.0));
@@ -290,7 +295,7 @@ impl Live {
     pub fn detach(&self) {
         crate::passkey::gone(self.del.ivars().tab);
         unsafe {
-            for key in KEYS {
+            for key in keys(&self.web) {
                 self.web.removeObserver_forKeyPath(&self.del, &ns(key));
             }
             self.web.setNavigationDelegate(None);

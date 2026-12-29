@@ -56,7 +56,6 @@ impl RowEvents for File {
     fn close_tip(&self) -> &'static str {
         "Cancel, or remove from this list"
     }
-    fn audio(&self) {}
     fn menu(&self) -> Option<Retained<NSMenu>> {
         let (m, n) = (menu(""), self.n);
         let acts: &[(&str, &str)] = match self.state() {

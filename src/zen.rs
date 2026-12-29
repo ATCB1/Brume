@@ -140,7 +140,7 @@ pub fn merge(s: &mut Session, j: &Value, icons: &[(&str, &str)]) -> Vec<String> 
         let title = if now.is_some() { text(&e["title"]) } else { text(&x["_zenPinnedInitialState"]["entry"]["title"]) };
         let folder = folders.get(&text(&x["groupId"])).copied().filter(|_| section == Section::Pinned);
         added.push(url.clone());
-        s.tabs.push(Tab { id, url, title, custom_title: Some(text(&x["zenStaticLabel"])).filter(|t| !t.is_empty()), section, ws, folder, home, used: 0 });
+        s.tabs.push(Tab { id, url, title, custom_title: Some(text(&x["zenStaticLabel"])).filter(|t| !t.is_empty()), section, ws, folder, home, used: 0, volume: 1.0, muted: false });
     }
     added
 }
