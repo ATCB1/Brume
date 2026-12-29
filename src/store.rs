@@ -87,8 +87,11 @@ pub struct Settings {
     pub link_menu: bool,
     /// Ctrl-Tab goes through tabs by last use instead of top to bottom.
     pub recent_tabs: bool,
-    /// Panels show the page behind them. Until it is chosen, unless macOS is set to reduce transparency.
+    /// Whether panels show the page behind them. Until it is chosen they do as macOS does.
     pub glass: Option<bool>,
+    /// By Brume's own frosted glass, and not Apple's.
+    pub frosted: bool,
+    pub frost: Frost,
     /// Animate even when macOS asks apps to reduce motion.
     pub motion: bool,
     /// The animation pack in use, by its id.
@@ -120,7 +123,71 @@ pub struct Settings {
     pub update_later: String,
 }
 
+/// How frosted glass looks. All but `blur` are shares from 0 to 1.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Frost {
+    /// In points.
+    pub blur: f64,
+    /// Darkens the page behind it, or lightens it where text is dark.
+    pub tint: f64,
+    pub clear: f64,
+    pub noise: f64,
+}
+impl Default for Frost {
+    fn default() -> Self {
+        Frost { blur: 60.0, tint: 0.75, clear: 0.8, noise: 0.5 }
+    }
+}
+impl Frost {
+    pub fn tidy(self) -> Frost {
+        Frost { blur: self.blur.clamp(0.0, 100.0), tint: self.tint.clamp(0.0, 1.0), clear: self.clear.clamp(0.0, 1.0), noise: self.noise.clamp(0.0, 1.0) }
+    }
+    /// What lies over the blurred page: its shade, from black to white, and how solid it is.
+    pub fn veil(self, dark: bool) -> (f64, f64) {
+        let Frost { tint, clear, .. } = self.tidy();
+        let (own, toward, much) = if dark { (0.115 * (1.0 - 0.6 * tint), 0.0, 0.92 * tint) } else { (0.93 + 0.07 * tint, 1.0, 0.8 * tint) };
+        let solid = 1.0 - clear * (1.0 - much);
+        (if solid > 0.0 { (clear * much * toward + (1.0 - clear) * own) / solid } else { toward }, solid)
+    }
+    /// Contrast of text over the page it is hardest to read on, white in the dark and black in the light.
+    pub fn contrast(self, dark: bool) -> f64 {
+        let (shade, solid) = self.veil(dark);
+        let back = shade * solid + if dark { 1.0 - solid } else { 0.0 };
+        let text = back * 0.15 + if dark { 0.85 } else { 0.0 };
+        let light = |v: f64| if v <= 0.04 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } + 0.05;
+        light(back.max(text)) / light(back.min(text))
+    }
+}
+/// What panels are made of.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Glass {
+    Solid,
+    /// Apple's material, which macOS makes solid when it is set to reduce transparency.
+    MacOs,
+    Frosted(Frost),
+}
+
 impl Settings {
+    pub fn panels(&self) -> Glass {
+        match self.glass {
+            Some(false) => Glass::Solid,
+            Some(true) if self.frosted => Glass::Frosted(self.frost.tidy()),
+            _ => Glass::MacOs,
+        }
+    }
+    /// 0 solid, 1 macOS, 2 frosted.
+    pub fn set_panels(&mut self, n: u64) {
+        self.glass = Some(n > 0);
+        // Solid keeps in mind what to go back to.
+        if n > 0 { self.frosted = n > 1 }
+    }
+    /// Turns see-through panels off, or back to what they were.
+    pub fn toggle_panels(&mut self) {
+        let on = self.panels() != Glass::Solid;
+        if self.glass.is_none() { self.frosted = false }
+        self.glass = Some(!on);
+    }
     /// Whether the address has a bar of its own. Neither tabs on top nor a narrow sidebar have room for it.
     pub fn bar(&self) -> bool {
         self.top_bar || self.tabs == 2 || self.icons_only
@@ -131,7 +198,7 @@ impl Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { engine: 0, sleep_minutes: 10, block_ads: true, ad_exceptions: vec![], sidebar_width: 240.0, compact: false, compact_hide: 0, tabs: 0, icons_only: false, margin: 8.0, corners: 10.0, row: 36.0, tint: 1.0, glass: None, top_bar: false, ext_icons: true, new_tab_button: true, close_left: false, link_menu: true, recent_tabs: false, motion: false, pack: "fluid".into(), pack_speed: 1.0, look: 0, no_track: true, offer_passwords: true, passkeys: false, suggest: false, site_searches: vec![crate::address::SiteSearch::youtube()], zooms: Default::default(), keep_cookies: vec![], cookie_visits: 10, filters_updated: 0, updates: true, update_later: String::new() }
+        Settings { engine: 0, sleep_minutes: 10, block_ads: true, ad_exceptions: vec![], sidebar_width: 240.0, compact: false, compact_hide: 0, tabs: 0, icons_only: false, margin: 8.0, corners: 10.0, row: 36.0, tint: 1.0, glass: None, frosted: true, frost: Frost::default(), top_bar: false, ext_icons: true, new_tab_button: true, close_left: false, link_menu: true, recent_tabs: false, motion: false, pack: "fluid".into(), pack_speed: 1.0, look: 0, no_track: true, offer_passwords: true, passkeys: false, suggest: false, site_searches: vec![crate::address::SiteSearch::youtube()], zooms: Default::default(), keep_cookies: vec![], cookie_visits: 10, filters_updated: 0, updates: true, update_later: String::new() }
     }
 }
 
@@ -329,6 +396,42 @@ mod tests {
     use super::*;
     fn mem() -> Store {
         Store::open(Path::new(":memory:")).unwrap()
+    }
+
+    #[test]
+    fn panels_come_in_three_kinds() {
+        let mut s = Settings::default();
+        assert_eq!(s.panels(), Glass::MacOs, "as macOS does, until chosen");
+        s.toggle_panels();
+        assert_eq!(s.panels(), Glass::Solid);
+        s.toggle_panels();
+        assert_eq!(s.panels(), Glass::MacOs, "back to what it was");
+        for (n, is) in [(2, Glass::Frosted(Frost::default())), (1, Glass::MacOs)] {
+            s.set_panels(n);
+            for want in [is, Glass::Solid, is] {
+                assert_eq!(s.panels(), want);
+                s.toggle_panels();
+            }
+            s.set_panels(0);
+            assert_eq!(s.panels(), Glass::Solid);
+        }
+        // From a version that only had frosted glass, on or off.
+        let old: Settings = serde_json::from_str(r#"{"glass":true}"#).unwrap();
+        assert_eq!(old.panels(), Glass::Frosted(Frost::default()));
+        let odd: Settings = serde_json::from_str(r#"{"glass":true,"frost":{"blur":1e9,"tint":-4}}"#).unwrap();
+        assert_eq!(odd.panels(), Glass::Frosted(Frost { blur: 100.0, tint: 0.0, ..Frost::default() }));
+    }
+
+    #[test]
+    fn frosted_glass_can_be_read_over_any_page() {
+        let f = Frost::default();
+        assert!(f.contrast(true) > 7.0 && f.contrast(false) > 7.0, "{} {}", f.contrast(true), f.contrast(false));
+        assert!(Frost { tint: 0.0, clear: 1.0, ..f }.contrast(true) < 1.5, "only blurred, so white on white");
+        assert_eq!(Frost { clear: 0.0, ..f }.veil(true).1, 1.0);
+        for dark in [true, false] {
+            let more = [0.0, 0.3, 0.6, 1.0].map(|tint| Frost { tint, ..f }.contrast(dark));
+            assert!(more.is_sorted(), "{more:?}");
+        }
     }
 
     #[test]

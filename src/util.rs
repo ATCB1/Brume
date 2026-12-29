@@ -1,5 +1,6 @@
 //! Small AppKit helpers shared by the interface code.
 use crate::motion::{Curve, motion};
+use crate::store::Glass;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
@@ -117,8 +118,8 @@ pub fn announce(w: &NSWindow, t: &str) {
 thread_local! {
     /// Copy of the "Smooth animations" setting.
     pub static MOTION: Cell<bool> = const { Cell::new(false) };
-    /// Whether panels let the page behind them show through.
-    pub static GLASS: Cell<bool> = const { Cell::new(false) };
+    /// What panels are made of. Set from the settings.
+    pub static GLASS: Cell<Glass> = const { Cell::new(Glass::Solid) };
     /// What `animate` is running with.
     static HOW: Cell<Curve> = Cell::new(Curve::default());
 }

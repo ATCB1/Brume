@@ -219,7 +219,7 @@ impl App {
         {
             let s = self.settings.borrow();
             crate::motion::apply(&s.pack, s.pack_speed);
-            GLASS.set(s.glass.unwrap_or_else(|| !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()));
+            GLASS.set(s.panels());
         }
         let n = match self.settings.borrow().look {
             1 => Some(unsafe { NSAppearanceNameAqua }),

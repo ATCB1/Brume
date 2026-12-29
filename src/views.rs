@@ -1,11 +1,12 @@
 //! The three view classes the whole interface is made of: `Pan` (container), `Btn` and `Row`.
 use crate::motion::{self, Pose, REST, motion, pose};
+use crate::store::Glass;
 use crate::util::*;
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
 use objc2::Message;
-use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGColor;
@@ -58,6 +59,12 @@ define_class!(
         }
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn theme(&self) { if let Some(f) = self.ivars().on_theme.get() { f() } }
+        /// On a screen with larger or smaller pixels.
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn screen(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidChangeBackingProperties] };
+            if let Some(f) = self.ivars().on_theme.get() { f() }
+        }
         #[unsafe(method(mouseDown:))]
         fn down(&self, e: &NSEvent) {
             self.ivars().at.set(e.locationInWindow());
@@ -264,7 +271,7 @@ impl Btn {
 thread_local! {
     static PANELS: RefCell<Vec<Weak<Pan>>> = const { RefCell::new(vec![]) };
 }
-/// The rounded background of something that floats: solid, or like frosted glass.
+/// The rounded background of something that floats. The setting says what it is made of.
 pub fn panel(radius: CGFloat) -> Retained<Pan> {
     let v = Pan::new(rect(0.0, 0.0, 0.0, 0.0));
     layer(&v).setCornerRadius(radius);
@@ -283,51 +290,88 @@ pub fn paint_panels() {
     PANELS.with_borrow(|p| p.iter().filter_map(Weak::load).for_each(|v| paint_panel(&v)));
 }
 fn paint_panel(v: &Pan) {
-    let (l, dark) = (layer(v), is_dark(v));
-    let glass = GLASS.get().then(|| frost(dark)).flatten();
-    let see = if glass.is_none() { 1.0 } else if dark { 0.45 } else { 0.6 };
-    let color = RefCell::new(None);
-    v.effectiveAppearance().performAsCurrentDrawingAppearance(&RcBlock::new(|| { color.replace(Some(NSColor::windowBackgroundColor().colorWithAlphaComponent(see).CGColor())); }));
-    let color = color.take();
+    let (l, dark, size) = (layer(v), is_dark(v), v.bounds().size);
+    let scale = v.window().map_or_else(|| NSScreen::mainScreen(mtm()).map_or(2.0, |s| s.backingScaleFactor()), |w| w.backingScaleFactor());
+    let gray = |shade: f64, solid: f64| CGColor::new_srgb(shade, shade, shade, solid);
+    let glass = GLASS.get();
+    let frost = if let Glass::Frosted(f) = glass { backdrop(f.blur).map(|b| (f, b)) } else { None };
+    let solid = RefCell::new(None);
+    v.effectiveAppearance().performAsCurrentDrawingAppearance(&RcBlock::new(|| { solid.replace(Some(NSColor::windowBackgroundColor().CGColor())); }));
+    let solid = solid.take().filter(|_| frost.is_none() && glass != Glass::MacOs);
+    v.subviews().iter().for_each(|x| x.removeFromSuperview());
     instantly(|| {
         unsafe { l.setSublayers(None) };
-        l.setBackgroundColor(color.as_deref().filter(|_| glass.is_none()));
-        let Some(glass) = glass else { return };
-        let veil = CALayer::new();
-        veil.setBackgroundColor(color.as_deref());
-        for x in [glass, veil] {
+        l.setBackgroundColor(solid.as_deref());
+        l.setBorderWidth(if frost.is_some() { 1.0 / scale } else { 0.0 });
+        l.setBorderColor(Some(&*if dark { gray(1.0, 0.18) } else { gray(0.0, 0.1) }));
+        let Some((f, back)) = frost else { return };
+        let (veil, noise) = (CALayer::new(), CALayer::new());
+        let (shade, much) = f.veil(dark);
+        veil.setBackgroundColor(Some(&gray(shade, much)));
+        noise.setBackgroundColor(Some(&grain(scale)));
+        noise.setContentsScale(scale);
+        noise.setOpacity((f.noise * 0.16) as f32);
+        for x in [back, veil, noise] {
             // Sized along at once, where Core Animation would take its time.
             let still = NSDictionary::from_slices(&[&*ns("bounds"), &*ns("position")], &[ProtocolObject::from_ref(&*NSNull::null()), ProtocolObject::from_ref(&*NSNull::null())]);
             x.setActions(Some(&still));
             x.setAutoresizingMask(CAAutoresizingMask::LayerWidthSizable | CAAutoresizingMask::LayerHeightSizable);
-            x.setFrame(l.bounds());
+            x.setFrame(CGRect::new(CGPoint::ZERO, size));
             l.addSublayer(&x);
         }
     });
+    if glass == Glass::MacOs {
+        let m = NSVisualEffectView::new(mtm());
+        // Of Apple's materials, text is easiest to read on this one over a page of the other shade.
+        m.setMaterial(NSVisualEffectMaterial::Sidebar);
+        m.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
+        m.setState(NSVisualEffectState::Active);
+        m.setFrame(v.bounds());
+        m.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        v.addSubview(&m);
+    }
 }
-/// Shows what is behind it blurred, as WebKit does for pages. Apple's own material turns solid in every app when
-/// macOS is set to reduce transparency, and there is no public one that leaves it to the app's setting. It is dimmed
-/// in the dark, or white text would be lost over a white page, and brightened in the light, also to make up for the
-/// panel's own shadow behind it. None where a macOS lacks these classes.
-fn frost(dark: bool) -> Option<Retained<CALayer>> {
+/// Shows what is behind it blurred, as WebKit does for pages. Apple's material can't be used for this: macOS decides
+/// how it looks, and whether it is see-through at all. None where a macOS lacks these classes.
+fn backdrop(blur: f64) -> Option<Retained<CALayer>> {
     let (back, filter) = (AnyClass::get(c"CABackdropLayer")?, AnyClass::get(c"CAFilter")?);
     filter.class_method(sel!(filterWithType:))?;
-    let make = |kind: &str, key: &str, v: &AnyObject| -> Option<Retained<NSObject>> {
+    let make = |kind: &str, key: &str, v: f64| -> Option<Retained<NSObject>> {
         let f: Option<Retained<NSObject>> = unsafe { msg_send![filter, filterWithType: &*ns(kind)] };
-        let _: () = unsafe { msg_send![f.as_deref()?, setValue: v, forKey: &*ns(key)] };
+        let _: () = unsafe { msg_send![f.as_deref()?, setValue: &*NSNumber::new_f64(v), forKey: &*ns(key)] };
         f
     };
-    let dim = CGColor::new_srgb(0.5, 0.5, 0.5, 1.0);
-    let blur = make("gaussianBlur", "inputRadius", &NSNumber::new_f64(24.0))?;
-    let _: () = unsafe { msg_send![&blur, setValue: &*NSNumber::new_bool(true), forKey: &*ns("inputNormalizeEdges")] };
-    let mut all = vec![blur, make("colorSaturate", "inputAmount", &NSNumber::new_f64(1.8))?];
-    // Core Graphics colours are valid Objective-C objects.
-    let dim = unsafe { &*(&*dim as *const CGColor as *const AnyObject) };
-    all.push(if dark { make("multiplyColor", "inputColor", dim)? } else { make("colorBrightness", "inputAmount", &NSNumber::new_f64(0.25))? });
+    let b = make("gaussianBlur", "inputRadius", blur)?;
+    let _: () = unsafe { msg_send![&b, setValue: &*NSNumber::new_bool(true), forKey: &*ns("inputNormalizeEdges")] };
     let l: Retained<CALayer> = unsafe { msg_send![back, new] };
-    let all: Retained<NSArray> = unsafe { Retained::cast_unchecked(NSArray::from_retained_slice(&all)) };
+    let all: Retained<NSArray> = unsafe { Retained::cast_unchecked(NSArray::from_retained_slice(&[b, make("colorSaturate", "inputAmount", 1.8)?])) };
     unsafe { l.setFilters(Some(&all)) };
     Some(l)
+}
+/// Noise as fine as the screen can show, lighter and darker by the same amount, to be tiled.
+fn grain(scale: f64) -> Retained<CGColor> {
+    const N: usize = 256;
+    thread_local! { static MADE: RefCell<Option<(f64, Retained<NSColor>)>> = const { RefCell::new(None) }; }
+    let made = MADE.with_borrow(|m| m.as_ref().filter(|m| m.0 == scale).map(|m| m.1.clone()));
+    made.unwrap_or_else(|| {
+        let r = unsafe { NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(NSBitmapImageRep::alloc(), std::ptr::null_mut(), N as isize, N as isize, 8, 4, true, false, NSDeviceRGBColorSpace, N as isize * 4, 32) }.expect("a small picture");
+        let px = unsafe { std::slice::from_raw_parts_mut(r.bitmapData(), N * N * 4) };
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        for p in px.chunks_exact_mut(4) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let n = (x >> 40 & 255) as i32 - 128;
+            let much = (n.abs() * 2).min(255) as u8;
+            p[..3].fill(if n > 0 { much } else { 0 });
+            p[3] = much;
+        }
+        let i = NSImage::initWithSize(NSImage::alloc(), CGSize::new(N as f64 / scale, N as f64 / scale));
+        i.addRepresentation(&r);
+        let c = NSColor::colorWithPatternImage(&i);
+        MADE.set(Some((scale, c.clone())));
+        c
+    }).CGColor()
 }
 
 // --- Row -------------------------------------------------------------------

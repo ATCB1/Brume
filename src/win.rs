@@ -5,6 +5,7 @@ use crate::downloads::Downloads;
 use crate::model::{Id, Section, Session, Split};
 use crate::motion::{self, Curve, Pose, motion, pop};
 use crate::sidebar::Sidebar;
+use crate::store::Glass;
 use crate::util::*;
 use crate::views::{Btn, Pan, panel};
 use crate::web::{self, Kind, Live, kind};
@@ -140,6 +141,8 @@ pub struct Win {
     pub private: bool,
     pub ns: Retained<NSWindow>,
     pub root: Retained<Pan>,
+    /// The desktop, blurred, behind everything.
+    back: Retained<NSVisualEffectView>,
     tint: Retained<Pan>,
     grad: Retained<CAGradientLayer>,
     pub area: Retained<Pan>,
@@ -236,12 +239,12 @@ impl Win {
         }
 
         let root = Pan::new(r);
-        let blur = NSVisualEffectView::new(mtm());
-        blur.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
-        blur.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        blur.setFrame(root.bounds());
-        blur.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
-        root.addSubview(&blur);
+        let back = NSVisualEffectView::new(mtm());
+        back.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+        back.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        back.setFrame(root.bounds());
+        back.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        root.addSubview(&back);
         let tint = Pan::new(root.bounds());
         let grad = CAGradientLayer::new();
         layer(&tint).addSublayer(&grad);
@@ -288,7 +291,7 @@ impl Win {
         };
         let compact = app_compact();
         let w = Rc::new(Win {
-            id, private, ns: nsw, root, tint, grad, area, empty, side, bar, find, switch, dls, toast, toast_text, offer, offer_n: Cell::new(0),
+            id, private, ns: nsw, root, back, tint, grad, area, empty, side, bar, find, switch, dls, toast, toast_text, offer, offer_n: Cell::new(0),
             toast_n: Cell::new(0),
             s: RefCell::new(s),
             lives: RefCell::default(),
@@ -414,6 +417,7 @@ impl Win {
         let c = self.s.borrow().cur_ws().color;
         let (a, z) = accent(c);
         let dark = is_dark(&self.root);
+        self.back.setHidden(GLASS.get() == Glass::Solid);
         let alpha = if self.private { 0.0 } else if dark { 0.22 } else { 0.38 };
         let alpha = alpha * app().settings.borrow().tint;
         let (a, z) = (rgba(a, alpha.min(1.0)), rgba(z, (alpha * 0.6).min(1.0)));
@@ -1294,9 +1298,9 @@ impl Win {
     }
     /// Turns see-through panels on or off, in every window.
     pub fn toggle_glass(self: &Rc<Self>) {
-        app().settings.borrow_mut().glass = Some(!GLASS.get());
+        app().settings.borrow_mut().toggle_panels();
         app().settings_changed();
-        self.toast(if GLASS.get() { "Transparency is on" } else { "Transparency is off" });
+        self.toast(match GLASS.get() { Glass::Solid => "Panels are solid", Glass::MacOs => "Panels look like macOS", Glass::Frosted(_) => "Panels are frosted" });
     }
     /// Slides the floating sidebar in or out from the keyboard.
     pub fn toggle_reveal(self: &Rc<Self>) {

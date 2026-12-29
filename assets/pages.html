@@ -41,6 +41,17 @@ input[type=checkbox]:checked::after{transform:translateX(16px)}
 .row time{color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums;width:44px;flex:none}
 .bad,.set p.bad{color:var(--bad)}
 progress{width:110px;accent-color:var(--accent)}
+.frost label{display:grid;grid-template-columns:110px 1fr 52px;align-items:center;gap:14px;padding:4px 0}
+.frost input{width:100%;margin:0;accent-color:var(--accent)}
+.frost output{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums;text-align:right}
+.sample{position:relative;height:170px;border-radius:12px;overflow:hidden;display:grid;grid-template-columns:1fr 1fr 1fr;margin-bottom:12px;border:1px solid var(--line)}
+.sample>p{padding:8px 10px;overflow:hidden;font-size:12px;background:#fff;color:#222}
+.sample>p+p{background:#0d1117;color:#dfe6ee}
+.sample>p+p+p{background:radial-gradient(circle at 20% 25%,#3355ff,transparent 55%),radial-gradient(circle at 85% 45%,#1ec98f,transparent 55%),radial-gradient(circle at 40% 95%,#a03bff,transparent 60%),#0a0a0f}
+.glass{position:absolute;inset:46px 32px;border-radius:14px;overflow:hidden;display:flex;flex-direction:column;justify-content:center;padding:0 20px;box-shadow:0 8px 24px #0006,inset 0 0 0 1px #0000001a}
+.glass i{position:absolute;inset:0;border-radius:inherit}
+.glass b{font-weight:500;font-size:15px}.glass span{opacity:.65;font-size:13px}
+@media (prefers-color-scheme:dark){.glass{color:#fffffff0;box-shadow:0 8px 24px #0009,inset 0 0 0 1px #ffffff2e}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 @media (max-width:640px){body{grid-template-columns:1fr;gap:20px;padding:24px 20px}nav{position:static;flex-direction:row;flex-wrap:wrap}}
 </style>
@@ -71,6 +82,25 @@ function shortcut(){
     el('form',{className:'bar',style:'margin:10px 0 0',onsubmit:async e=>{e.preventDefault();const r=await call('site_search_add',{name:name.value,key:key.value,url:url.value});if(r.error){note.textContent=r.error;note.className='bad'}else settings(r)},
       oninput:()=>{note.textContent=tip;note.className=''}},name,key,url,el('button',{},'Add'))));
 }
+// Sliders for frosted glass, over a page to see it on. WebKit blurs what is behind an element just as the app does
+// for its panels, and the app says what tint to put over it, so the two look alike.
+function frosted(f){
+  const grain=(()=>{const n=256,k=el('canvas',{width:n,height:n}),x=k.getContext('2d'),d=x.createImageData(n,n);
+    for(let i=0;i<d.data.length;i+=4){const v=Math.random()*2-1;d.data.fill(v>0?255:0,i,i+3);d.data[i+3]=Math.abs(v)*255}x.putImageData(d,0,0);return k.toDataURL()})();
+  const noise=el('i',{style:`background:url(${grain}) 0 0/${256/devicePixelRatio}px`}),glass=el('div',{className:'glass'},noise,el('b',{},'Search or enter address'),el('span',{},'This is how panels look'));
+  const words='The page behind it. '.repeat(40),note=el('p',{'aria-live':'polite'}),boxes=[],now={...f};
+  const send=async(save,reset)=>{const r=await call('frost',{...now,save,reset});if(reset){Object.assign(now,r.frost);boxes.forEach(b=>b())}
+    glass.style.cssText=`backdrop-filter:blur(${r.frost.blur}px) saturate(1.8);background:rgb(${r.shade} ${r.shade} ${r.shade}/${r.solid})`;noise.style.opacity=r.frost.noise*.16;
+    note.textContent=r.readable?'':'Text will be hard to read over some pages. More tint or less transparency helps.'};
+  // At most one on its way: a slider moves faster than the answers come.
+  let busy=false,again=false;const live=async()=>{if(busy){again=true;return}busy=true;do{again=false;await send(false)}while(again);busy=false};
+  const slide=(name,key,max,unit)=>{const out=el('output'),box=el('input',{type:'range',min:0,max:100,'aria-label':name,oninput:()=>{now[key]=box.value/max;show();live()},onchange:()=>send(true)});
+    const show=()=>{box.value=Math.round(now[key]*max);out.textContent=box.value+unit};show();boxes.push(show);return el('label',{},el('span',{},name),box,out)};
+  send(false);
+  return el('div',{className:'set frost'},el('div',{},el('div',{className:'sample'},el('p',{},words),el('p',{},words),el('p',{}),glass),
+    slide('Tint','tint',100,'%'),slide('Transparency','clear',100,'%'),slide('Blur','blur',1,' px'),slide('Noise','noise',100,'%'),
+    el('div',{className:'bar',style:'margin:8px 0 0'},el('button',{onclick:()=>send(true,true)},'Reset'),note)));
+}
 async function settings(s){
   s=s||await call('state');const c=s.settings,put=(key,value)=>call('set',{key,value}).then(settings);
   const filters=el('button',{onclick:async()=>{filters.disabled=true;filters.textContent='Updating…';const r=await call('update_filters');if(r.error){note.textContent=r.error;note.className='bad';filters.disabled=false;filters.textContent='Try again'}else settings(r)}},c.filters_updated?'Update':'Get full lists');
@@ -99,7 +129,9 @@ async function settings(s){
     el('div',{className:'set'},el('div',{},'Colors of this workspace',el('p',{},'Pick one, or any two with the color wheel and its pipette.'),el('div',{className:'bar',style:'margin:10px 0 0 -6px'},...s.colors.map((k,i)=>el('button',{className:'dot',title:k.name,'aria-label':k.name,style:`background:linear-gradient(135deg,rgb(${k.a.map(v=>v+'%')}),rgb(${k.z.map(v=>v+'%')}))`,onclick:()=>call('color',{preset:i})})))),
       el('button',{onclick:()=>call('color',{pick:'start'})},'Color…'),el('button',{onclick:()=>call('color',{pick:'end'})},'Second color…')),
     set('Color strength','How much of the workspace’s color the window shows.',pick([[0,'None'],[.5,'Light'],[1,'Normal'],[1.8,'Strong'],[2.6,'Very strong']],c.tint,'Color strength',v=>put('tint',v))),
-    set('Transparency','The address bar, floating tabs and other panels let the page behind them show through. Pages stay solid. Works also when macOS is set to reduce transparency.',toggle(s.glass,'Transparency',v=>put('glass',v))),
+    set('Panels',['The address bar, floating tabs and everything else that pops up. Pages always stay solid.',s.reduced?'macOS is set to reduce transparency, which keeps its own look solid. Frosted works all the same.':'Looks like other apps, showing the page behind.','The page behind shows through, blurred and tinted.'][s.panels]+' ⌥⌘G turns transparency off and on.',
+      pick([[0,'Solid'],[1,'Like macOS'],[2,'Frosted']],s.panels,'Panels',v=>put('panels',v))),
+    s.panels==2?frosted(c.frost):null,
     set('Space around the page','',pick([[0,'None'],[4,'Small'],[8,'Normal'],[14,'Large']],c.margin,'Space around the page',v=>put('margin',v))),
     set('Page corners','',pick([[0,'Square'],[6,'Slightly round'],[10,'Round'],[16,'Very round']],c.corners,'Page corners',v=>put('corners',v))),
     set('Animations',(p=>p.error?`${p.name} can’t be used. ${p.error}`:p.about)(s.packs.find(p=>p.id==c.pack)||{error:'It is not in the packs folder, so Classic is used.',name:c.pack}),

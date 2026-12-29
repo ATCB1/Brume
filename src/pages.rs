@@ -1,5 +1,6 @@
 //! The app's own pages (settings, history, bookmarks, downloads, extensions) and the bridge they use.
 use crate::app::app;
+use crate::store::{Frost, Glass};
 use crate::util::*;
 use crate::{address, store};
 use block2::{DynBlock, RcBlock};
@@ -78,7 +79,7 @@ fn state() -> Value {
     json!({
         "settings": &*s, "engines": address::ENGINES.map(|e| e.0), "suggests": (0..address::ENGINES.len()).map(|i| address::suggest_url(i, "").is_some()).collect::<Vec<_>>(), "version": env!("CARGO_PKG_VERSION"),
         "colors": COLORS.map(|c| json!({"name": c.0, "a": c.1.map(|v| v * 100.0), "z": c.2.map(|v| v * 100.0)})),
-        "packs": crate::motion::list(), "glass": GLASS.get(),
+        "packs": crate::motion::list(), "panels": match s.panels() { Glass::Solid => 0, Glass::MacOs => 1, Glass::Frosted(_) => 2 }, "reduced": NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency(),
         "zen": store::zen_places().is_some(), "awake": awake, "tabs": total,
     })
 }
@@ -111,7 +112,7 @@ fn handle(b: &Value, r: Reply) {
                     "new_tab_button" => s.new_tab_button = v.as_bool().unwrap_or(true),
                     "close_left" => s.close_left = v.as_bool().unwrap_or(false),
                     "link_menu" => s.link_menu = v.as_bool().unwrap_or(true),
-                    "glass" => s.glass = v.as_bool(),
+                    "panels" => s.set_panels(v.as_u64().unwrap_or(1)),
                     "motion" => s.motion = v.as_bool().unwrap_or(false),
                     "pack" => s.pack = v.as_str().unwrap_or("").into(),
                     "pack_speed" => s.pack_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 4.0),
@@ -134,6 +135,22 @@ fn handle(b: &Value, r: Reply) {
                 app().wins().iter().for_each(|w| w.resync_rules());
             }
             state()
+        }
+        // Sent for every step of a slider, so nothing is laid out again and only the last one is kept.
+        "frost" => {
+            let n = |k: &str, d: f64| b[k].as_f64().unwrap_or(d);
+            let f = {
+                let mut s = app().settings.borrow_mut();
+                let (f, new) = (s.frost, Frost::default());
+                s.frost = if b["reset"] == true { new } else { Frost { blur: n("blur", f.blur), tint: n("tint", f.tint), clear: n("clear", f.clear), noise: n("noise", f.noise) } }.tidy();
+                GLASS.set(s.panels());
+                s.frost
+            };
+            crate::views::paint_panels();
+            if b["save"] == true { app().save_settings() }
+            let dark = NSApplication::sharedApplication(mtm()).effectiveAppearance().name().to_string().contains("Dark");
+            let (shade, solid) = f.veil(dark);
+            json!({"frost": f, "shade": shade * 255.0, "solid": solid, "readable": f.contrast(dark) >= 4.5})
         }
         "history" => json!(app().store.history(&text("q"), 400)),
         "bookmarks" => json!(app().store.bookmarks(&text("q"))),
