@@ -310,7 +310,7 @@ fn paint_panel(v: &Pan) {
         veil.setBackgroundColor(Some(&gray(shade, much)));
         noise.setBackgroundColor(Some(&grain(scale)));
         noise.setContentsScale(scale);
-        noise.setOpacity((f.noise * 0.16) as f32);
+        noise.setOpacity(f.grain(dark) as f32);
         for x in [back, veil, noise] {
             // Sized along at once, where Core Animation would take its time.
             let still = NSDictionary::from_slices(&[&*ns("bounds"), &*ns("position")], &[ProtocolObject::from_ref(&*NSNull::null()), ProtocolObject::from_ref(&*NSNull::null())]);

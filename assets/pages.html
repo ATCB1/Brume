@@ -90,7 +90,7 @@ function frosted(f){
   const noise=el('i',{style:`background:url(${grain}) 0 0/${256/devicePixelRatio}px`}),glass=el('div',{className:'glass'},noise,el('b',{},'Search or enter address'),el('span',{},'This is how panels look'));
   const words='The page behind it. '.repeat(40),note=el('p',{'aria-live':'polite'}),boxes=[],now={...f};
   const send=async(save,reset)=>{const r=await call('frost',{...now,save,reset});if(reset){Object.assign(now,r.frost);boxes.forEach(b=>b())}
-    glass.style.cssText=`backdrop-filter:blur(${r.frost.blur}px) saturate(1.8);background:rgb(${r.shade} ${r.shade} ${r.shade}/${r.solid})`;noise.style.opacity=r.frost.noise*.16;
+    glass.style.cssText=`backdrop-filter:blur(${r.frost.blur}px) saturate(1.8);background:rgb(${r.shade} ${r.shade} ${r.shade}/${r.solid})`;noise.style.opacity=r.grain;
     note.textContent=r.readable?'':'Text will be hard to read over some pages. More tint or less transparency helps.'};
   // At most one on its way: a slider moves faster than the answers come.
   let busy=false,again=false;const live=async()=>{if(busy){again=true;return}busy=true;do{again=false;await send(false)}while(again);busy=false};

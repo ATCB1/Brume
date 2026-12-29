@@ -150,6 +150,10 @@ impl Frost {
         let solid = 1.0 - clear * (1.0 - much);
         (if solid > 0.0 { (clear * much * toward + (1.0 - clear) * own) / solid } else { toward }, solid)
     }
+    /// How solid the noise is. On a dark panel the same noise looks far rougher.
+    pub fn grain(self, dark: bool) -> f64 {
+        self.tidy().noise * if dark { 0.045 } else { 0.16 }
+    }
     /// Contrast of text over the page it is hardest to read on, white in the dark and black in the light.
     pub fn contrast(self, dark: bool) -> f64 {
         let (shade, solid) = self.veil(dark);
@@ -428,6 +432,7 @@ mod tests {
         assert!(f.contrast(true) > 7.0 && f.contrast(false) > 7.0, "{} {}", f.contrast(true), f.contrast(false));
         assert!(Frost { tint: 0.0, clear: 1.0, ..f }.contrast(true) < 1.5, "only blurred, so white on white");
         assert_eq!(Frost { clear: 0.0, ..f }.veil(true).1, 1.0);
+        assert!(f.grain(true) < f.grain(false) / 3.0 && Frost { noise: 0.0, ..f }.grain(true) == 0.0);
         for dark in [true, false] {
             let more = [0.0, 0.3, 0.6, 1.0].map(|tint| Frost { tint, ..f }.contrast(dark));
             assert!(more.is_sorted(), "{more:?}");

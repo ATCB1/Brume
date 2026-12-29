@@ -150,7 +150,7 @@ fn handle(b: &Value, r: Reply) {
             if b["save"] == true { app().save_settings() }
             let dark = NSApplication::sharedApplication(mtm()).effectiveAppearance().name().to_string().contains("Dark");
             let (shade, solid) = f.veil(dark);
-            json!({"frost": f, "shade": shade * 255.0, "solid": solid, "readable": f.contrast(dark) >= 4.5})
+            json!({"frost": f, "shade": shade * 255.0, "solid": solid, "grain": f.grain(dark), "readable": f.contrast(dark) >= 4.5})
         }
         "history" => json!(app().store.history(&text("q"), 400)),
         "bookmarks" => json!(app().store.bookmarks(&text("q"))),
