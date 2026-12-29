@@ -145,6 +145,9 @@ pub struct Win {
     back: Retained<NSVisualEffectView>,
     tint: Retained<Pan>,
     grad: Retained<CAGradientLayer>,
+    /// The page's colour around it now, and a count so that only the last change is shown.
+    tone: Cell<Option<[f64; 3]>>,
+    tone_n: Cell<u64>,
     pub area: Retained<Pan>,
     empty: Retained<NSTextField>,
     pub side: Sidebar,
@@ -291,7 +294,7 @@ impl Win {
         };
         let compact = app_compact();
         let w = Rc::new(Win {
-            id, private, ns: nsw, root, back, tint, grad, area, empty, side, bar, find, switch, dls, toast, toast_text, offer, offer_n: Cell::new(0),
+            id, private, ns: nsw, root, back, tint, grad, tone: Cell::new(None), tone_n: Cell::new(0), area, empty, side, bar, find, switch, dls, toast, toast_text, offer, offer_n: Cell::new(0),
             toast_n: Cell::new(0),
             s: RefCell::new(s),
             lives: RefCell::default(),
@@ -413,19 +416,49 @@ impl Win {
         self.place_lights(anim);
     }
 
-    pub fn repaint(self: &Rc<Self>) {
-        let c = self.s.borrow().cur_ws().color;
-        let (a, z) = accent(c);
-        let dark = is_dark(&self.root);
-        self.back.setHidden(GLASS.get() == Glass::Solid);
-        let alpha = if self.private { 0.0 } else if dark { 0.22 } else { 0.38 };
-        let alpha = alpha * app().settings.borrow().tint;
-        let (a, z) = (rgba(a, alpha.min(1.0)), rgba(z, (alpha * 0.6).min(1.0)));
+    /// The colour of the page in use, when the window goes by it. Brume's own pages have none.
+    fn page_color(&self) -> Option<[f64; 3]> {
+        if self.private || !app().settings.borrow().page_color { return None }
+        let l = self.active_live().filter(|l| l.kind != Kind::Internal)?;
+        let (named, back) = unsafe { (l.web.themeColor(), l.web.underPageBackgroundColor()) };
+        main_color(named.and_then(|c| parts(&c)), parts(&back), app().icon(&l.url()?).and_then(|i| icon_color(&i)))
+    }
+    /// Has the window follow the page once it has made up its mind: while a site loads its colour changes a few times.
+    fn follow_page(self: &Rc<Self>) {
+        let (win, n) = (self.id, self.tone_n.get() + 1);
+        self.tone_n.set(n);
+        later(0.12, move || if let Some(w) = app().win(win).filter(|w| w.tone_n.get() == n) {
+            let c = w.page_color();
+            if w.tone.replace(c) != c { w.paint_frame(true) }
+        });
+    }
+    /// Colours everything around the page.
+    fn paint_frame(&self, anim: bool) {
+        let (dark, tint) = (is_dark(&self.root), app().settings.borrow().tint);
+        let (a, z) = match self.tone.get() {
+            // One colour all around: a gradient would be another colour at the far corner than the page.
+            Some(c) => { let c = rgba(muted(c, dark), 1.0 - (-1.8 * tint).exp()); (c.clone(), c) }
+            None => {
+                let (a, z) = accent(self.s.borrow().cur_ws().color);
+                let alpha = tint * if self.private { 0.0 } else if dark { 0.22 } else { 0.38 };
+                (rgba(a, alpha.min(1.0)), rgba(z, (alpha * 0.6).min(1.0)))
+            }
+        };
         let (ca, cz) = (a.CGColor(), z.CGColor());
         let arr: Retained<NSArray<AnyObject>> = NSArray::from_retained_slice(&[cg_any(&ca), cg_any(&cz)]);
+        CATransaction::begin();
+        CATransaction::setDisableActions(!anim || reduce_motion());
+        CATransaction::setAnimationDuration(motion().fade.secs * 1.5);
         unsafe { self.grad.setColors(Some(&arr)) };
+        CATransaction::commit();
         self.grad.setStartPoint(CGPoint::new(0.0, 0.0));
         self.grad.setEndPoint(CGPoint::new(1.0, 1.0));
+    }
+
+    pub fn repaint(self: &Rc<Self>) {
+        self.back.setHidden(GLASS.get() == Glass::Solid);
+        self.tone.set(self.page_color());
+        self.paint_frame(true);
         for l in self.lives.borrow().values() {
             self.paint_live(l);
         }
@@ -436,6 +469,7 @@ impl Win {
     /// Rebuilds the sidebar from the session.
     pub fn refresh(self: &Rc<Self>, anim: bool) {
         self.side.refresh(self, anim);
+        self.follow_page();
         // Not drawn, but the Dock, Mission Control, the Window menu and VoiceOver use it.
         let t = { let s = self.s.borrow(); s.active().and_then(|a| s.tab(a)).map(|t| t.label().to_string()) };
         self.ns.setTitle(&ns(&brief(t.as_deref().unwrap_or("Brume"))));
@@ -814,6 +848,7 @@ impl Win {
                 self.refresh(false);
                 app().ext.tab_changed(self, id, WKWebExtensionTabChangedProperties::URL);
             }
+            "themeColor" | "underPageBackgroundColor" => if self.active() == Some(id) { self.follow_page() },
             _ => self.side.refresh_nav(self),
         }
     }

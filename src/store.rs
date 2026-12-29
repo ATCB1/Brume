@@ -77,6 +77,8 @@ pub struct Settings {
     pub row: f64,
     /// Strength of the workspace's colour, as a share of the usual one.
     pub tint: f64,
+    /// The window goes by the colour of the page, and not by the workspace's.
+    pub page_color: bool,
     /// Address, buttons and extensions in a bar above the page instead of in the sidebar.
     pub top_bar: bool,
     /// Off moves the extensions into the site options menu.
@@ -202,7 +204,7 @@ impl Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { engine: 0, sleep_minutes: 10, block_ads: true, ad_exceptions: vec![], sidebar_width: 240.0, compact: false, compact_hide: 0, tabs: 0, icons_only: false, margin: 8.0, corners: 10.0, row: 36.0, tint: 1.0, glass: None, frosted: true, frost: Frost::default(), top_bar: false, ext_icons: true, new_tab_button: true, close_left: false, link_menu: true, recent_tabs: false, motion: false, pack: "fluid".into(), pack_speed: 1.0, look: 0, no_track: true, offer_passwords: true, passkeys: false, suggest: false, site_searches: vec![crate::address::SiteSearch::youtube()], zooms: Default::default(), keep_cookies: vec![], cookie_visits: 10, filters_updated: 0, updates: true, update_later: String::new() }
+        Settings { engine: 0, sleep_minutes: 10, block_ads: true, ad_exceptions: vec![], sidebar_width: 240.0, compact: false, compact_hide: 0, tabs: 0, icons_only: false, margin: 8.0, corners: 10.0, row: 36.0, tint: 1.0, page_color: true, glass: None, frosted: true, frost: Frost::default(), top_bar: false, ext_icons: true, new_tab_button: true, close_left: false, link_menu: true, recent_tabs: false, motion: false, pack: "fluid".into(), pack_speed: 1.0, look: 0, no_track: true, offer_passwords: true, passkeys: false, suggest: false, site_searches: vec![crate::address::SiteSearch::youtube()], zooms: Default::default(), keep_cookies: vec![], cookie_visits: 10, filters_updated: 0, updates: true, update_later: String::new() }
     }
 }
 

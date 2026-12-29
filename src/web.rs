@@ -143,7 +143,7 @@ pub fn kind(u: &str) -> Kind {
     }
 }
 
-const KEYS: [&str; 6] = ["title", "URL", "estimatedProgress", "loading", "canGoBack", "canGoForward"];
+const KEYS: [&str; 8] = ["title", "URL", "estimatedProgress", "loading", "canGoBack", "canGoForward", "themeColor", "underPageBackgroundColor"];
 
 /// Apple calls separate pools pointless since they "no longer have any effect". Measured, they do.
 #[allow(deprecated)]

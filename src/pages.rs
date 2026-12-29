@@ -105,6 +105,7 @@ fn handle(b: &Value, r: Reply) {
                     "corners" => s.corners = v.as_f64().unwrap_or(10.0).clamp(0.0, 24.0),
                     "row" => s.row = v.as_f64().unwrap_or(36.0).clamp(28.0, 48.0),
                     "tint" => s.tint = v.as_f64().unwrap_or(1.0).clamp(0.0, 3.0),
+                    "page_color" => s.page_color = v.as_u64() == Some(1),
                     "top_bar" => s.top_bar = v.as_bool().unwrap_or(false),
                     "cookie_visits" => s.cookie_visits = v.as_i64().unwrap_or(10).clamp(1, 1000),
                     "updates" => s.updates = v.as_bool().unwrap_or(true),

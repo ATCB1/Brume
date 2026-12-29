@@ -74,6 +74,58 @@ pub fn rgba(c: [f64; 3], a: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(c[0], c[1], c[2], a)
 }
 
+/// How far a colour is from gray, from 0 to 1.
+fn vivid(c: [f64; 3]) -> f64 {
+    c.iter().fold(0.0, |m: f64, v| m.max(*v)) - c.iter().fold(1.0, |m: f64, v| m.min(*v))
+}
+/// The colour a page goes by: the one it names or its background, or its icon's when it is black, white or gray itself.
+pub fn main_color(named: Option<[f64; 3]>, back: Option<[f64; 3]>, icon: Option<[f64; 3]>) -> Option<[f64; 3]> {
+    let own = [named, back];
+    own.into_iter().flatten().find(|c| vivid(*c) >= 0.1).or(icon).or(named).or(back)
+}
+/// The same colour, quiet enough to be around a page all day, and never far from the window's own shade.
+pub fn muted(c: [f64; 3], dark: bool) -> [f64; 3] {
+    let top = c.iter().fold(0.0, |m: f64, v| m.max(*v));
+    let full = if top > 0.0 { vivid(c) / top } else { 0.0 };
+    // Nearly black colours have a hue on paper, but nobody sees it.
+    let full = full * (top / 0.25).min(1.0);
+    let (much, plain, lit) = if dark { ((full * 0.75).min(0.55), 0.12, 0.34) } else { ((full * 0.4).min(0.26), 0.93, 0.9) };
+    let v = plain + (lit - plain) * (much / 0.2).min(1.0);
+    c.map(|x| if vivid(c) > 0.0 { v * (1.0 - much * (top - x) / vivid(c)) } else { v })
+}
+/// The colour most of an icon has, leaving out black, white, gray and what is see-through.
+pub fn icon_color(i: &NSImage) -> Option<[f64; 3]> {
+    const N: usize = 32;
+    let r = unsafe { NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(NSBitmapImageRep::alloc(), std::ptr::null_mut(), N as isize, N as isize, 8, 4, true, false, NSDeviceRGBColorSpace, N as isize * 4, 32) }?;
+    let was = NSGraphicsContext::currentContext();
+    NSGraphicsContext::setCurrentContext(Some(&*NSGraphicsContext::graphicsContextWithBitmapImageRep(&r)?));
+    i.drawInRect(rect(0.0, 0.0, N as f64, N as f64));
+    NSGraphicsContext::setCurrentContext(was.as_deref());
+    let px = unsafe { std::slice::from_raw_parts(r.bitmapData(), N * N * 4) };
+    // By hue, in twelfths of the circle: weight and the colours in it.
+    let mut hues = [(0.0, [0.0; 3]); 12];
+    for p in px.chunks_exact(4) {
+        let a = p[3] as f64 / 255.0;
+        // The bitmap has its colours multiplied by their opacity.
+        let c = [p[0], p[1], p[2]].map(|v| if a > 0.0 { (v as f64 / 255.0 / a).min(1.0) } else { 0.0 });
+        let d = vivid(c);
+        if a < 0.5 || d < 0.2 { continue }
+        let top = c[0].max(c[1]).max(c[2]);
+        let h = if top == c[0] { (c[1] - c[2]) / d } else if top == c[1] { 2.0 + (c[2] - c[0]) / d } else { 4.0 + (c[0] - c[1]) / d };
+        let b = &mut hues[(h * 2.0).round().rem_euclid(12.0) as usize];
+        b.0 += d * a;
+        for (s, v) in b.1.iter_mut().zip(c) { *s += v * d * a }
+    }
+    let (w, sum) = hues.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    // A speck of colour is not what an icon looks like.
+    (w > (N * N) as f64 * 0.02).then(|| sum.map(|v| v / w))
+}
+/// A colour's red, green and blue, unless it can be seen through.
+pub fn parts(c: &NSColor) -> Option<[f64; 3]> {
+    let c = c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    (c.alphaComponent() > 0.5).then(|| [c.redComponent(), c.greenComponent(), c.blueComponent()].map(|v| v.clamp(0.0, 1.0)))
+}
+
 pub fn is_dark(v: &NSView) -> bool {
     v.effectiveAppearance().name().to_string().contains("Dark")
 }
@@ -451,6 +503,22 @@ mod tests {
         assert_eq!(accent(3), (COLORS[3].1, COLORS[3].2));
         let one = free_one([0.123, 0.5, 0.9]);
         assert_eq!(free_one(accent(one).0), one);
+    }
+    #[test]
+    fn the_frame_goes_by_the_page_but_stays_quiet() {
+        let (white, black, red, navy) = ([1.0; 3], [0.06; 3], [1.0, 0.0, 0.2], [0.04, 0.12, 0.36]);
+        assert_eq!(main_color(Some(white), Some(navy), Some(red)), Some(navy), "the page is blue, whatever its icon");
+        assert_eq!(main_color(Some(black), Some(black), Some(red)), Some(red));
+        assert_eq!((main_color(None, Some(white), None), main_color(None, None, None)), (Some(white), None));
+        for c in [red, navy, white, black, [0.0; 3], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.1, 0.0, 0.0]] {
+            let (d, l) = (muted(c, true), muted(c, false));
+            assert!(d.iter().all(|v| (0.05..=0.341).contains(v)) && vivid(d) < 0.2, "{c:?} {d:?}");
+            assert!(l.iter().all(|v| (0.65..=0.931).contains(v)) && vivid(l) < 0.24, "{c:?} {l:?}");
+        }
+        // Gray stays gray, and a hue stays the hue.
+        assert!(vivid(muted(white, true)) == 0.0 && vivid(muted(black, false)) == 0.0);
+        let m = muted(navy, true);
+        assert!(m[2] > m[1] && m[1] > m[0] && vivid(m) > 0.1, "{m:?}");
     }
     #[test]
     fn only_small_bitmaps_are_read() {
