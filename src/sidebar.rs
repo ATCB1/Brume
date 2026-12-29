@@ -1,8 +1,8 @@
 //! The vertical tab bar: navigation, address pill, essentials, one page of tabs per workspace.
 use crate::address;
 use crate::app::app;
-use crate::model::{Folder, Id, Section, Session, Tab};
-use crate::motion::motion;
+use crate::model::{Folder, Id, Section, Session, Split, Tab};
+use crate::motion::{self, motion};
 use crate::util::*;
 use crate::views::{Btn, Pan, Row, RowData, RowEvents};
 use crate::win::{Lights, Win};
@@ -78,7 +78,8 @@ pub struct Sidebar {
     lit: Cell<Option<Id>>,
     /// The tab in the hand, and the place the others keep free for it.
     held: Cell<Option<Id>>,
-    gap: Cell<Option<(Section, Option<Id>, Option<Id>)>>,
+    /// What letting go now would do, for as far as the others make room for it.
+    plan: RefCell<Option<(Id, Drop)>>,
     swipe: Cell<f64>,
     swiping: Cell<bool>,
 }
@@ -88,9 +89,12 @@ struct Ev {
     key: Key,
 }
 
+#[derive(Clone, PartialEq)]
 enum Drop {
     Place { section: Section, folder: Option<Id>, before: Option<Id> },
     Split { base: Id, stacked: bool, before: bool },
+    /// Another place in the split it is in, which then lies like this.
+    Order(Split),
     /// Another workspace, by its icon.
     Space(Id),
 }
@@ -158,7 +162,7 @@ impl RowEvents for Ev {
     }
     fn dropped(&self, p: CGPoint) {
         if let Key::Tab(id) = self.key {
-            with(self.win, |w| w.side.finish_drop(w, id, p))
+            with(self.win, |w| w.side.finish_drop(w, id, p, true))
         }
     }
 }
@@ -184,6 +188,9 @@ impl RowEvents for Grip {
     fn draggable(&self) -> bool {
         true
     }
+    fn grab(&self, p: CGPoint) -> bool {
+        app().win(self.0).is_some_and(|w| w.grab_page(self.1, p))
+    }
     fn drag(&self, p: CGPoint) {
         with(self.0, |w| {
             // In compact mode, the tabs come out to be dropped on.
@@ -193,9 +200,9 @@ impl RowEvents for Grip {
     }
     fn dropped(&self, p: CGPoint) {
         with(self.0, |w| {
-            w.side.finish_drop(w, self.1, p);
-            // Puts the handle back where it was.
-            w.layout(false)
+            w.side.finish_drop(w, self.1, p, false);
+            // Puts the page back, or its handle.
+            w.animate_layout()
         })
     }
 }
@@ -214,6 +221,13 @@ fn rotate(w: &Rc<Win>, id: Id) {
     if let Some(x) = w.s.borrow_mut().splits.iter_mut().find(|x| x.tabs.contains(&id)) { x.stacked = !x.stacked }
     w.refresh(false);
     w.animate_layout()
+}
+
+/// The tabs of a split that share a line in the sidebar with `t`, which is one of them.
+fn line_of(s: &Session, t: &Tab) -> Vec<Id> {
+    let x = s.split_of(t.id).filter(|_| !narrow() && !on_top() && t.section != Section::Essential);
+    let near = |m: &&Id| s.tab(**m).is_some_and(|m| m.section == t.section && m.ws == t.ws && m.folder == t.folder);
+    x.map_or(vec![t.id], |x| x.tabs.iter().filter(near).copied().collect())
 }
 
 impl Sidebar {
@@ -282,7 +296,7 @@ impl Sidebar {
             bottom, dl,
             dots: RefCell::default(),
             add, grip, mark,
-            at: Cell::new(None), lit: Cell::new(None), held: Cell::new(None), gap: Cell::new(None),
+            at: Cell::new(None), lit: Cell::new(None), held: Cell::new(None), plan: RefCell::default(),
             swipe: Cell::new(0.0),
             swiping: Cell::new(false),
         }
@@ -549,9 +563,7 @@ impl Sidebar {
 
     pub fn arrange(&self, w: &Rc<Win>, anim: bool) {
         let mut s = w.s.borrow().clone();
-        if let (Some(id), Some((section, folder, before))) = (self.held.get(), self.gap.get()) {
-            s.place(id, section, folder, before);
-        }
+        self.foresee(&mut s, false);
         let b = self.pan.bounds().size;
         if b.width < 50.0 {
             return;
@@ -765,7 +777,7 @@ impl Sidebar {
             if !done.insert(t.id) {
                 return;
             }
-            let mates: Vec<Id> = s.split_of(t.id).filter(|_| !thin).map(|x| x.tabs.iter().filter(|m| s.tab(**m).is_some_and(|m| m.section == t.section && m.ws == t.ws && m.folder == t.folder)).copied().collect()).unwrap_or(vec![t.id]);
+            let mates = line_of(s, t);
             let n = mates.len() as f64;
             let cw = (full - 4.0 * (n - 1.0)) / n;
             for (i, m) in mates.iter().enumerate() {
@@ -866,7 +878,8 @@ impl Sidebar {
 
     // --- drag and drop ---
 
-    fn target(&self, w: &Rc<Win>, id: Id, p: CGPoint) -> Option<(Drop, objc2_core_foundation::CGRect)> {
+    /// `row` when it is the tab itself that is dragged, and not the handle of its page.
+    fn target(&self, w: &Rc<Win>, id: Id, p: CGPoint, row: bool) -> Option<(Drop, objc2_core_foundation::CGRect)> {
         let s = w.s.borrow().clone();
         let q = self.pan.convertPoint_fromView(p, None);
         let size = self.pan.bounds().size;
@@ -884,6 +897,10 @@ impl Sidebar {
             2 => (q.y > size.height + 10.0, q.y < -10.0),
             _ => (q.x > size.width + 10.0, q.x < -10.0),
         };
+        if page && !row {
+            let (x, r) = w.resettled(id, p)?;
+            return Some((Drop::Order(x), self.pan.convertRect_fromView(r, Some(&w.area))));
+        }
         if page {
             let cur = s.active()?;
             let base = match w.pane_at(p) {
@@ -909,7 +926,11 @@ impl Sidebar {
         if away {
             return None;
         }
-        // Back on the line it shares with the rest of its split: nothing changes.
+        let on_line = s.tab(id).and_then(|t| self.target_mates(&s, t, p, row));
+        if on_line.is_some() {
+            return on_line;
+        }
+        // Over another tab of its split, where these don't share a line: nothing changes.
         let mates = s.split_of(id).map(|x| x.tabs.clone()).unwrap_or_default();
         if mates.iter().filter(|m| **m != id).filter_map(|m| self.rows.borrow().get(&Key::Tab(*m)).cloned()).any(|r| {
             let (q, b) = (r.convertPoint_fromView(p, None), r.bounds().size);
@@ -963,8 +984,30 @@ impl Sidebar {
             last = Some(r.origin.y + r.size.height + 1.0);
         }
         let section = if d.y < split_y { Section::Pinned } else { Section::Normal };
-        let y = last.unwrap_or(if section == Section::Pinned { page.line.frame().origin.y - 8.0 } else { split_y + row() + 2.0 });
+        let y = last.unwrap_or(if section == Section::Pinned { page.line.frame().origin.y - 8.0 } else { split_y + self::row() + 2.0 });
         Some((Drop::Place { section, folder: None, before: None }, at(y, 0.0)))
+    }
+
+    /// Where a tab lands on the line it shares with the rest of its split.
+    fn target_mates(&self, s: &Session, t: &Tab, p: CGPoint, row: bool) -> Option<(Drop, objc2_core_foundation::CGRect)> {
+        let line = line_of(s, t);
+        let (rows, pages) = (self.rows.borrow(), self.pages.borrow());
+        let doc = &pages.get(&s.ws)?.doc;
+        let (q, n) = (doc.convertPoint_fromView(p, None), line.len());
+        // The one in the hand is not on the line right now.
+        let other = line.iter().filter(|m| **m != t.id).find_map(|m| rows.get(&Key::Tab(*m)).filter(|r| !r.isHiddenOrHasHiddenAncestor()))?.frame();
+        if q.y < other.origin.y || q.y >= other.origin.y + other.size.height {
+            return None;
+        }
+        // By its middle, wherever it was picked up.
+        let r = rows.get(&Key::Tab(t.id)).filter(|_| row).map(|r| doc.convertRect_fromView(r.bounds(), Some(r)));
+        let x = r.map_or(q.x, |r| r.origin.x + r.size.width / 2.0);
+        let each = (self.pan.bounds().size.width - 2.0 * PAD + 4.0) / n as f64;
+        let i = ((x - PAD) / each).clamp(0.0, n as f64 - 1.0) as usize;
+        let mut to: Vec<Id> = line.into_iter().filter(|m| *m != t.id).collect();
+        to.insert(i, t.id);
+        let r = rect(PAD + i as f64 * each, other.origin.y, each - 4.0, other.size.height);
+        Some((Drop::Order(s.split_of(t.id)?.reordered(&to)), self.pan.convertRect_fromView(r, Some(doc))))
     }
 
     /// Where a tab lands among tabs on top.
@@ -1011,65 +1054,92 @@ impl Sidebar {
         Some((place(section, None, None), mark(last.unwrap_or(split), &page.doc)))
     }
 
-    /// Has the other tabs move over for the one in the hand. True if that shows where it will land.
-    fn make_room(&self, id: Id, t: Option<&Drop>) -> bool {
-        let new = self.held.replace(Some(id)) != Some(id);
-        if !motion().drag.make_room { return false }
-        let to = match t { Some(Drop::Place { section, folder, before }) => Some((*section, *folder, *before)), _ => None };
-        if self.gap.replace(to) != to || new {
-            let win = self.win;
-            animate(motion().tabs, move || with(win, |w| w.side.arrange(w, true)), || {});
+    /// Changes `s` to what it would be if the tab or page in the hand were let go now. `pages` for only what they show.
+    pub fn foresee(&self, s: &mut Session, pages: bool) {
+        match &*self.plan.borrow() {
+            Some((id, Drop::Place { section, folder, before })) if !pages => {
+                s.unsplit(*id);
+                s.place(*id, *section, *folder, *before);
+            }
+            Some((id, Drop::Order(x))) => s.rearrange(*id, x.clone()),
+            _ => {}
         }
-        // Into a closed folder there is nothing to see.
-        to.is_some_and(|t| t.1.is_none() || t.2.is_some())
     }
 
-    /// `row` when it is the tab itself that is dragged, and not the handle of its page.
+    /// Has the others move over for the one in the hand. True if that shows where it will land.
+    fn make_room(&self, w: &Rc<Win>, id: Id, t: Option<&Drop>, row: bool) -> bool {
+        let new = row && self.held.replace(Some(id)) != Some(id);
+        if !motion().drag.make_room { return false }
+        let order = |t: &Drop| matches!(t, Drop::Order(_));
+        let plan = t.filter(|t| order(t) || row && matches!(t, Drop::Place { .. })).cloned().map(|t| (id, t));
+        let was = self.plan.replace(plan.clone());
+        if was != plan || new {
+            let win = self.win;
+            animate(motion().tabs, move || with(win, |w| w.side.arrange(w, true)), || {});
+            if [&was, &plan].into_iter().flatten().any(|x| order(&x.1)) { w.animate_layout() }
+        }
+        match plan {
+            // Into a closed folder there is nothing to see.
+            Some((_, Drop::Place { folder, before, .. })) => folder.is_none() || before.is_some(),
+            p => p.is_some(),
+        }
+    }
+
     fn show_drop(&self, w: &Rc<Win>, id: Id, p: CGPoint, row: bool) {
-        let t = self.target(w, id, p);
-        let clear = row && self.make_room(id, t.as_ref().map(|t| &t.0));
+        let t = self.target(w, id, p, row);
+        if !row { w.carry_page(p, !matches!(t, Some((Drop::Order(_), _)))) }
+        let clear = self.make_room(w, id, t.as_ref().map(|t| &t.0), row);
         let space = matches!(t, Some((Drop::Space(_), _)));
         // See-through over an icon, which would be hidden under it.
         if let Some(r) = self.rows.borrow().get(&Key::Tab(id)).filter(|_| row) { r.setAlphaValue(if space { 0.3 } else { motion().drag.opacity }) }
         let c = accent(w.s.borrow().cur_ws().color).0;
+        let Some((d, r)) = t.filter(|_| !clear) else { return self.mark.setHidden(true) };
+        let split = matches!(d, Drop::Split { .. } | Drop::Order(_));
+        let (l, round) = (layer(&self.mark), if split { 10.0 } else if space { 7.0 } else { 1.5 });
+        // From one place to the next of its kind it goes like the highlight does.
+        let was = (!self.mark.isHidden() && l.cornerRadius() == round).then(|| unsafe { l.presentationLayer() }.map_or(l.frame(), |p| p.frame()));
+        let moves = self.mark.frame() != r;
+        let fresh = self.mark.isHidden();
         instantly(|| {
-            self.mark.setHidden(t.is_none() || clear);
-            if let Some((d, r)) = t {
-                self.mark.setFrame(r);
-                let split = matches!(d, Drop::Split { .. });
-                layer(&self.mark).setCornerRadius(if split { 10.0 } else if space { 7.0 } else { 1.5 });
-                fill(&self.mark, Some(&rgba(c, if split { 0.35 } else if space { 0.5 } else { 1.0 })));
-            }
+            self.mark.setHidden(false);
+            self.mark.setFrame(r);
+            l.setCornerRadius(round);
+            fill(&self.mark, Some(&rgba(c, if split { 0.35 } else if space { 0.5 } else { 1.0 })));
         });
+        match was {
+            Some(from) if moves => { motion::glide(&l, from, l.frame()); }
+            _ if fresh && split => motion::pop(&self.mark),
+            _ => {}
+        }
     }
 
-    fn finish_drop(&self, w: &Rc<Win>, id: Id, p: CGPoint) {
+    fn finish_drop(&self, w: &Rc<Win>, id: Id, p: CGPoint, row: bool) {
         self.mark.setHidden(true);
-        let t = self.target(w, id, p);
+        let t = self.target(w, id, p, row);
         self.held.set(None);
-        self.gap.set(None);
+        self.plan.take();
+        w.drop_page();
         match t {
             Some((Drop::Split { base, stacked, before }, _)) => {
-                w.refresh(true);
-                // Moving within a split: out first, or it would count as already there.
-                if w.s.borrow().split_of(base).is_some_and(|x| x.tabs.contains(&id)) {
-                    w.s.borrow_mut().unsplit(id);
-                }
-                w.split(base, id, Some(stacked));
-                if before {
-                    if let Some(x) = w.s.borrow_mut().splits.iter_mut().find(|x| x.tabs.contains(&base) && x.tabs.contains(&id)) {
-                        let at = |t| x.tabs.iter().position(|m| *m == t).unwrap();
-                        let (i, j) = (at(base), at(id));
-                        x.tabs.swap(i, j);
-                    }
+                if w.s.borrow_mut().split_beside(base, id, stacked, before) {
+                    w.select(id);
+                } else {
                     w.refresh(true);
-                    w.layout(false);
+                    w.split_full();
+                }
+            }
+            Some((Drop::Order(x), _)) => {
+                w.s.borrow_mut().rearrange(id, x);
+                if row {
+                    w.refresh(true);
+                    w.animate_layout();
+                } else {
+                    w.select(id);
                 }
             }
             Some((Drop::Place { section, folder, before }, _)) => {
                 w.s.borrow_mut().place(id, section, folder, before);
-                w.refresh(true);
-                w.take_out(id);
+                if w.s.borrow().split_of(id).is_some() { w.take_out(id) } else { w.refresh(true) }
             }
             Some((Drop::Space(ws), _)) => w.move_to_ws(id, ws),
             None => w.refresh(true),

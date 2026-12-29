@@ -238,7 +238,7 @@ fn menus() {
             let other = v.iter().skip(1).find(|t| w.active().is_some_and(|a| w.s.borrow().split_of(a).is_none_or(|s| !s.tabs.contains(t)))).copied();
             match (w.active(), other) { (Some(a), Some(t)) => w.split(a, t, None), _ => w.toast("Open another tab first") }
         }),
-        on("Remove Tab from Split", "u", opt, |w| if let Some(a) = w.active() { w.s.borrow_mut().unsplit(a); w.select(a); w.layout(false) }),
+        on("Remove Tab from Split", "u", opt, |w| if let Some(a) = w.active() { w.s.borrow_mut().unsplit(a); w.select(a) }),
         std("Enter Full Screen", "f", cmd | ctrl, sel!(toggleFullScreen:)),
     ]);
     let mut tabs = vec![

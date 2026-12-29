@@ -289,6 +289,10 @@ pub trait RowEvents {
     fn audio(&self);
     fn double(&self) {}
     fn menu(&self) -> Option<Retained<NSMenu>>;
+    /// A drag begins, from where the button went down. True if something else than the row is in the hand.
+    fn grab(&self, _p: CGPoint) -> bool {
+        false
+    }
     /// Mouse moved with the button held; the point is in window coordinates.
     fn drag(&self, _p: CGPoint) {}
     fn dropped(&self, _p: CGPoint) {}
@@ -572,14 +576,6 @@ impl Row {
         iv.text.setFrame(rect(x + 23.0, (b.height - 17.0) / 2.0, right - x - 25.0, 17.0));
     }
 
-    /// Moves to another view without moving on screen.
-    fn hand_to(&self, to: &NSView) {
-        let r = to.convertRect_fromView(self.frame(), unsafe { self.superview() }.as_deref());
-        instantly(|| {
-            to.addSubview(self);
-            self.setFrame(r);
-        });
-    }
     fn lift(&self, up: bool) {
         if self.ivars().lifted.replace(up) != up {
             self.arrange();
@@ -595,19 +591,21 @@ impl Row {
         let me = self.retain();
         let mut origin = me.frame().origin;
         let mut list: Option<Retained<NSView>> = None;
-        let mut moved = false;
+        let (mut moved, mut still) = (false, false);
         loop {
             let Some(n) = w.nextEventMatchingMask(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp) else { break };
             let p = n.locationInWindow();
             if n.r#type() == NSEventType::LeftMouseUp {
                 if moved {
-                    let d = motion().drag;
-                    layer(&me).setZPosition(0.0);
-                    me.setAlphaValue(1.0);
-                    pose(&me, Pose(d.scale, d.tilt), REST, motion().tabs, false);
-                    me.lift(false);
-                    // Without a view, the tab was closed meanwhile.
-                    if let Some(l) = list.as_ref().filter(|_| unsafe { me.superview() }.is_some()) { me.hand_to(l) }
+                    if !still {
+                        let d = motion().drag;
+                        layer(&me).setZPosition(0.0);
+                        me.setAlphaValue(1.0);
+                        pose(&me, Pose(d.scale, d.tilt), REST, motion().tabs, false);
+                        me.lift(false);
+                        // Without a view, the tab was closed meanwhile.
+                        if let Some(l) = list.as_ref().filter(|_| unsafe { me.superview() }.is_some()) { motion::hand_over(&me, l) }
+                    }
                     ev.dropped(p);
                     // This loop is not the app's own: left to it, the tab now and then hung for a second.
                     CATransaction::flush();
@@ -628,9 +626,14 @@ impl Row {
             }
             if !moved && ev.draggable() && far {
                 moved = true;
+                still = ev.grab(start);
+                if still {
+                    ev.drag(p);
+                    continue;
+                }
                 if let Some(b) = ev.board() {
                     list = unsafe { me.superview() };
-                    me.hand_to(&b);
+                    motion::hand_over(&me, &b);
                     origin = me.frame().origin;
                 }
                 layer(&me).setZPosition(100.0);
@@ -642,7 +645,7 @@ impl Row {
             }
             if moved {
                 // Window coordinates grow upwards, the sidebar's downwards.
-                me.setFrameOrigin(CGPoint::new(origin.x + (p.x - start.x), origin.y - (p.y - start.y)));
+                if !still { me.setFrameOrigin(CGPoint::new(origin.x + (p.x - start.x), origin.y - (p.y - start.y))) }
                 ev.drag(p);
             }
         }

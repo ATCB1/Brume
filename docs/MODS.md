@@ -40,13 +40,13 @@ Where the second or fourth is above 1, the movement goes past its goal and sprin
 
 | Part | What moves | Besides `secs` and `curve` |
 |---|---|---|
-| `slide` | The sidebar and toolbar in compact mode, and the page making room | |
+| `slide` | The sidebar and toolbar in compact mode, and pages making room for them and for each other | |
 | `tabs` | Tabs finding their place, folders, workspaces | |
-| `pop` | What opens: previews, address, tab switcher, messages | `scale`: the size it grows from, 0.5 to 1.2 |
+| `pop` | What opens: previews, address, tab switcher, messages, a page joining a split | `scale`: the size it grows from, 0.5 to 1.2 |
 | `fade` | What only appears or disappears | |
 | `select` | The highlight going to another tab | `lead` and `trail`: a curve each for its front and back edge. The front being faster is what stretches it. `icon_tilt`: degrees the icon is knocked over. With `lead` at 0 seconds the highlight jumps |
 | `press` | A button let go | `scale`: its size while pressed |
-| `drag` | A tab in the hand | Only `tilt` (degrees clockwise, to 15), `scale` (0.8 to 1.2), `opacity`, `lift` (solid, with a shadow) and `make_room` (the others move over before you let go) |
+| `drag` | A tab in the hand, or a page of a split by its handle | Only `tilt` (degrees clockwise, to 15), `scale` (0.8 to 1.2), `opacity`, `lift` (solid, with a shadow; without it a page stays put while its handle is dragged) and `make_room` (the others move over before you let go) |
 
 When macOS is set to reduce motion, packs rest unless *Smooth animations* is on.
 

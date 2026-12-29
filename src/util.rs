@@ -8,7 +8,7 @@ use objc2_app_kit::*;
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGPath};
 use objc2_foundation::*;
-use objc2_quartz_core::{CABasicAnimation, CALayer, CAMediaTiming, CATransaction, CATransition};
+use objc2_quartz_core::{CALayer, CAMediaTiming, CATransaction, CATransition};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -174,12 +174,10 @@ pub fn set_frame(v: &NSView, r: CGRect, anim: bool) {
         return;
     }
     let how = HOW.get();
-    if anim && how.springs() && how.secs > 0.0 && v.frame().size == r.size && v.window().is_some() {
-        // AppKit stops a frame at its goal, also when the curve goes past it.
-        crate::motion::travel(v, r.origin, how);
-    } else if anim {
-        let p: Retained<NSView> = unsafe { msg_send![v, animator] };
-        p.setFrame(r);
+    // Not through `animator()`: AppKit moves a frame from this thread, out of step with the rest, and stops it at
+    // its goal also when the curve goes past that.
+    if anim && how.secs > 0.0 && v.window().is_some() {
+        crate::motion::travel(v, r, how);
     } else {
         v.setFrame(r);
     }
@@ -198,19 +196,15 @@ pub fn at_once(f: impl FnOnce()) {
 pub fn shadow_path(v: &NSView, s: CGSize, r: CGFloat, anim: bool) {
     let l = layer(v);
     let r = r.min(s.width / 2.0).min(s.height / 2.0).max(0.0);
-    let new = unsafe { CGPath::with_rounded_rect(rect(0.0, 0.0, s.width, s.height), r, r, std::ptr::null()) };
-    let old = l.shadowPath();
+    let path = move |s: CGSize| unsafe { CGPath::with_rounded_rect(rect(0.0, 0.0, s.width, s.height), r, r, std::ptr::null()) };
+    let (new, old) = (path(s), l.shadowPath());
     if CGPath::equal_to_path(old.as_deref(), Some(&new)) {
         return;
     }
-    let secs = NSAnimationContext::currentContext().duration();
-    if let Some(old) = old.filter(|_| anim && secs > 0.0) {
-        let a = CABasicAnimation::animationWithKeyPath(Some(&ns("shadowPath")));
-        // Core Graphics paths are valid Objective-C objects.
-        unsafe { a.setFromValue(Some(&*(&*old as *const CGPath as *const AnyObject))) };
-        a.setDuration(secs);
-        a.setTimingFunction(NSAnimationContext::currentContext().timingFunction().as_deref());
-        l.addAnimation_forKey(&a, Some(&ns("shadowPath")));
+    let how = HOW.get();
+    if let Some(old) = old.filter(|_| anim && how.secs > 0.0) {
+        let now = unsafe { l.presentationLayer() }.and_then(|p| p.shadowPath()).unwrap_or(old);
+        crate::motion::shade(&l, CGPath::path_bounding_box(Some(&now)).size, s, how, path);
     }
     l.setShadowPath(Some(&new));
 }

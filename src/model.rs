@@ -69,6 +69,26 @@ pub struct Split {
     pub weights: Vec<f64>,
     pub stacked: bool,
 }
+impl Split {
+    /// With the tabs in `line` in that order, in the places they already have between them. Each keeps its size.
+    pub fn reordered(&self, line: &[Id]) -> Split {
+        let mut next = line.iter().copied();
+        let tabs: Vec<Id> = self.tabs.iter().map(|t| if line.contains(t) { next.next().unwrap_or(*t) } else { *t }).collect();
+        let weights = tabs.iter().map(|t| self.tabs.iter().position(|x| x == t).map_or(1.0, |i| self.weights[i])).collect();
+        Split { tabs, weights, stacked: self.stacked }
+    }
+    /// After moving the page of `id` until its middle is at `at`, where (1, 1) is the far corner of the area.
+    pub fn moved(&self, id: Id, at: (f64, f64)) -> Split {
+        let (along, across) = if self.stacked { (at.1, at.0) } else { at };
+        // Two pages change between side by side and stacked when one goes to an edge the other way.
+        let turn = self.tabs.len() == 2 && !(0.25..=0.75).contains(&across);
+        let (total, mut end) = (self.weights.iter().sum::<f64>(), 0.0);
+        let over = self.weights.iter().position(|w| { end += w / total; along < end }).unwrap_or(self.tabs.len() - 1);
+        let mut line: Vec<Id> = self.tabs.iter().copied().filter(|t| *t != id).collect();
+        line.insert(if turn { (across > 0.5) as usize } else { over }.min(line.len()), id);
+        Split { stacked: self.stacked != turn, ..self.reordered(&line) }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Session {
@@ -283,6 +303,31 @@ impl Session {
         true
     }
 
+    /// As `split_with`, before or after `base`. Moves `new` there if it is in the same split already.
+    pub fn split_beside(&mut self, base: Id, new: Id, stacked: bool, before: bool) -> bool {
+        // Out first, or it would count as already there.
+        if base != new && self.split_of(base).is_some_and(|x| x.tabs.contains(&new)) {
+            self.unsplit(new);
+        }
+        if !self.split_with(base, new, Some(stacked)) {
+            return false;
+        }
+        if before && let Some(x) = self.splits.iter_mut().find(|x| x.tabs.contains(&new)) {
+            let i = x.tabs.iter().position(|t| *t == new).unwrap();
+            x.tabs.swap(i - 1, i);
+        }
+        true
+    }
+    /// Puts the pages of the split with `id` in it as they are in `to`, unless others joined or left meanwhile.
+    pub fn rearrange(&mut self, id: Id, to: Split) {
+        if let Some(x) = self.splits.iter_mut().find(|x| x.tabs.contains(&id))
+            && x.tabs.len() == to.tabs.len()
+            && x.tabs.iter().all(|t| to.tabs.contains(t))
+        {
+            *x = to;
+        }
+    }
+
     /// Moves a tab to another workspace. The window follows the tab in use, and stays put for any other.
     pub fn move_along(&mut self, id: Id, ws: Id) {
         let follow = self.active() == Some(id);
@@ -476,6 +521,41 @@ mod tests {
         assert_eq!(s.split_of(t[0]).unwrap().tabs, vec![t[0], t[3]]);
         s.unsplit(t[3]);
         assert!(s.splits.is_empty());
+    }
+
+    #[test]
+    fn pages_of_a_split_change_places() {
+        let x = Split { tabs: vec![1, 2], weights: vec![1.0, 3.0], stacked: false };
+        let is = |at, tabs: [Id; 2], stacked| { let m = x.moved(1, at); assert_eq!((&m.tabs[..], m.stacked), (&tabs[..], stacked), "{at:?}"); m };
+        // Where it lies already, a little further, past the other's edge, and beyond the window.
+        is((0.125, 0.5), [1, 2], false);
+        is((0.2, 0.7), [1, 2], false);
+        assert_eq!(is((0.3, 0.6), [2, 1], false).weights, vec![3.0, 1.0], "each keeps its size");
+        is((1.4, 0.5), [2, 1], false);
+        is((-0.4, 0.5), [1, 2], false);
+        // Down or up it goes under or over the other one, and sideways from there back beside it.
+        is((0.125, 0.8), [2, 1], true);
+        is((0.6, 0.1), [1, 2], true);
+        assert_eq!(x.moved(1, (0.125, 0.8)).moved(1, (0.1, 0.6)), x);
+        // Three keep their direction, and the others their order.
+        let y = Split { tabs: vec![1, 2, 3], weights: vec![1.0; 3], stacked: true };
+        for (at, tabs) in [(0.1, [1, 2, 3]), (0.5, [2, 1, 3]), (0.9, [2, 3, 1])] {
+            let m = y.moved(1, (0.0, at));
+            assert_eq!((&m.tabs[..], m.stacked), (&tabs[..], true));
+        }
+        // Only two of them share a line in the sidebar.
+        assert_eq!(y.reordered(&[3, 1]).tabs, vec![3, 2, 1]);
+
+        let mut s = Session::default();
+        let t: Vec<Id> = (0..3).map(|i| s.add_tab(&format!("https://{i}"), 1, None)).collect();
+        assert!(s.split_beside(t[0], t[1], false, true) && s.split_beside(t[0], t[2], false, false));
+        assert_eq!(s.split_of(t[0]).unwrap().tabs, vec![t[1], t[0], t[2]]);
+        assert!(s.split_beside(t[2], t[1], false, false) && !s.split_beside(t[1], t[1], false, false));
+        assert_eq!(s.split_of(t[0]).unwrap().tabs, vec![t[0], t[2], t[1]]);
+        let old = s.split_of(t[0]).unwrap().clone();
+        s.unsplit(t[1]);
+        s.rearrange(t[0], old);
+        assert_eq!(s.split_of(t[0]).unwrap().tabs, vec![t[0], t[2]], "a plan from before a page left");
     }
 
     #[test]

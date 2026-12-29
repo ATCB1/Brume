@@ -2,8 +2,8 @@
 use crate::app::app;
 use crate::bar::{FindBar, Switcher, UrlBar};
 use crate::downloads::Downloads;
-use crate::model::{Id, Section, Session};
-use crate::motion::{motion, pop};
+use crate::model::{Id, Section, Session, Split};
+use crate::motion::{self, Curve, Pose, motion, pop};
 use crate::sidebar::Sidebar;
 use crate::util::*;
 use crate::views::{Btn, Pan};
@@ -91,6 +91,18 @@ fn geo(l: Look) -> Geo {
     };
     Geo { tabs, bar, page, lights: if l.narrow || l.bar && (ht || right) { Lights::Bar } else { Lights::Tabs } }
 }
+/// A page being moved by its handle.
+#[derive(Clone, Copy)]
+struct Hand {
+    id: Id,
+    /// Where the button went down, in the window.
+    from: CGPoint,
+    /// Where the page was then, over the whole window.
+    at: CGPoint,
+    /// The page itself is in the hand, and not just its handle.
+    lifted: bool,
+    small: bool,
+}
 /// A button that floats over a page.
 fn pill(symbol: &str, tip: &str, text: &str, size: (f64, f64), act: impl Fn() + 'static) -> Retained<Pan> {
     let v = Pan::new(rect(0.0, 0.0, size.0, size.1));
@@ -150,6 +162,8 @@ pub struct Win {
     parked: RefCell<HashMap<Id, Retained<AnyObject>>>,
     pub glance: RefCell<Option<Glance>>,
     dividers: RefCell<Vec<Retained<Pan>>>,
+    /// The page of a split being moved by its handle.
+    hand: Cell<Option<Hand>>,
     /// The handle on each page of a split, to move it or take it out.
     grips: RefCell<Vec<Retained<Pan>>>,
     pub compact: Cell<bool>,
@@ -280,7 +294,7 @@ impl Win {
             lives: RefCell::default(),
             parked: RefCell::default(),
             glance: RefCell::default(),
-            dividers: RefCell::default(),
+            dividers: RefCell::default(), hand: Cell::new(None),
             grips: RefCell::default(),
             compact: Cell::new(compact),
             reveal: Cell::new(false),
@@ -358,8 +372,8 @@ impl Win {
             let Some(b) = b else { continue };
             if let Some(h) = unsafe { b.superview() }.map(|v| v.frame().size.height) {
                 let at = CGPoint::new(x + 20.0 * i as f64, (h - y - b.frame().size.height / 2.0).max(0.0));
-                // Not through `animator()`: that moves them from this thread, out of step with the sidebar.
-                if anim && slide.springs() && !reduce_motion() { crate::motion::travel(b, at, slide) } else { b.setFrameOrigin(at) }
+                let size = b.frame().size;
+                if anim && slide.secs > 0.0 && !reduce_motion() { motion::travel(b, CGRect::new(at, size), slide) } else { b.setFrameOrigin(at) }
             }
         }
     }
@@ -591,7 +605,9 @@ impl Win {
             self.find.hide(self);
         }
         self.refresh(true);
-        self.layout(false);
+        // A page that stays in view makes room for another beside it, or takes the room.
+        let stays = self.visible().iter().any(|id| self.live(*id).is_some_and(|l| unsafe { l.pane.superview() }.is_some()));
+        if stays { self.animate_layout() } else { self.layout(false) }
         if ws != old_ws {
             self.repaint();
         }
@@ -709,8 +725,11 @@ impl Win {
         if self.s.borrow_mut().split_with(base, new, stacked) {
             self.select(new);
         } else {
-            self.toast("A split holds up to 4 different tabs");
+            self.split_full();
         }
+    }
+    pub fn split_full(self: &Rc<Self>) {
+        self.toast("A split holds up to 4 different tabs");
     }
 
     /// Takes a tab out of its split. The other pages stay in view.
@@ -723,7 +742,7 @@ impl Win {
             Some(t) => self.select(t),
             None => {
                 self.refresh(true);
-                self.layout(false);
+                self.animate_layout();
             }
         }
         self.toast("Taken out of the split view");
@@ -971,17 +990,18 @@ impl Win {
 
     fn layout_panes(self: &Rc<Self>, a: CGSize, anim: bool) {
         let shown = {
-            let s = self.s.borrow();
+            let mut s = self.s.borrow().clone();
+            self.side.foresee(&mut s, true);
             match s.active() {
-                Some(t) => s.split_of(t).cloned().unwrap_or(crate::model::Split { tabs: vec![t], weights: vec![1.0], stacked: false }),
-                None => crate::model::Split { tabs: vec![], weights: vec![], stacked: false },
+                Some(t) => s.split_of(t).cloned().unwrap_or(Split { tabs: vec![t], weights: vec![1.0], stacked: false }),
+                None => Split { tabs: vec![], weights: vec![], stacked: false },
             }
         };
         let g = self.glance.borrow().as_ref().map(|g| g.tab);
         for (id, l) in self.lives() {
             if !shown.tabs.contains(&id) && Some(id) != g && unsafe { l.pane.superview() }.is_some() {
                 l.seen.set(Instant::now());
-                l.pane.removeFromSuperview();
+                if anim && !shown.tabs.is_empty() { self.leave(id, &l) } else { l.pane.removeFromSuperview() }
             }
         }
         for d in self.dividers.borrow_mut().drain(..).chain(self.grips.borrow_mut().drain(..)) {
@@ -992,22 +1012,36 @@ impl Win {
         if n == 0 {
             return;
         }
-        let total: f64 = shown.weights.iter().sum();
-        let len = (if shown.stacked { a.height } else { a.width }) - GAP * (n as f64 - 1.0);
-        let mut at = 0.0;
+        let len = room(&shown, a);
+        let all = slots(&shown, a);
         let active = self.active();
+        let hand = self.hand.get().filter(|h| h.lifted).map(|h| h.id);
         for (i, id) in shown.tabs.iter().enumerate() {
-            let size = len * shown.weights[i] / total;
-            let r = if shown.stacked { rect(0.0, at, a.width, size) } else { rect(at, 0.0, size, a.height) };
+            let r = all[i];
             let was = self.live(*id).is_some();
             if let Some(l) = self.wake(*id) {
-                let new = unsafe { l.pane.superview() }.is_none();
+                let on = unsafe { l.pane.superview() };
+                let (new, held) = (on.is_none(), hand == Some(*id));
+                let back = !held && on.is_some_and(|v| !v.isEqual(Some(&self.area)));
                 if new {
+                    motion::halt(&l.pane);
                     self.area.addSubview(&l.pane);
                     l.trimmed.set(false);
+                    at_once(|| {
+                        set_frame(&l.pane, r, false);
+                        size_live(&l, r.size, false);
+                    });
+                    if anim { motion::pop(&l.pane) }
+                } else if !held {
+                    if back {
+                        motion::hand_over(&l.pane, &self.area);
+                        motion::lean(&l.pane, pin(&l), motion::REST, motion().tabs, false);
+                        self.paint_live(&l);
+                    }
+                    if back || anim && l.pane.alphaValue() < 1.0 { set_alpha(&l.pane, 1.0, anim) }
+                    set_frame(&l.pane, r, anim);
+                    size_live(&l, r.size, anim);
                 }
-                set_frame(&l.pane, r, anim && !new);
-                size_live(&l, r.size, anim && !new);
                 let ring = layer(&l.clip);
                 let c = self.s.borrow().cur_ws().color;
                 ring.setBorderWidth(if n > 1 && Some(*id) == active { 2.0 } else { 0.0 });
@@ -1026,9 +1060,8 @@ impl Win {
                     animate(motion().fade.times(if was { 0.4 } else { 0.8 }), move || set_alpha(&p, 1.0, true), || {});
                 }
             }
-            at += size + GAP;
             if i + 1 < n {
-                let d = Pan::new(if shown.stacked { rect(0.0, at - GAP, a.width, GAP) } else { rect(at - GAP, 0.0, GAP, a.height) });
+                let d = Pan::new(after(&shown, r));
                 let (win, first, stacked) = (self.id, shown.tabs[0], shown.stacked);
                 let _ = d.ivars().on_drag.set(Box::new(move |dx, dy| {
                     let Some(w) = app().win(win) else { return };
@@ -1056,23 +1089,74 @@ impl Win {
     /// Moves panes during a divider drag without rebuilding the divider being dragged.
     fn resize_split(self: &Rc<Self>) {
         let Some(sp) = self.active().and_then(|a| self.s.borrow().split_of(a).cloned()) else { return };
-        let a = self.area.bounds().size;
-        let total: f64 = sp.weights.iter().sum();
-        let len = (if sp.stacked { a.height } else { a.width }) - GAP * (sp.tabs.len() as f64 - 1.0);
         let div = self.dividers.borrow().clone();
-        let mut at = 0.0;
-        for (i, id) in sp.tabs.iter().enumerate() {
-            let size = len * sp.weights[i] / total;
-            let r = if sp.stacked { rect(0.0, at, a.width, size) } else { rect(at, 0.0, size, a.height) };
+        for (i, (id, r)) in sp.tabs.iter().zip(slots(&sp, self.area.bounds().size)).enumerate() {
             if let Some(l) = self.live(*id) {
                 l.pane.setFrame(r);
                 size_live(&l, r.size, false);
             }
-            at += size + GAP;
             if let Some(d) = div.get(i) {
-                d.setFrame(if sp.stacked { rect(0.0, at - GAP, a.width, GAP) } else { rect(at - GAP, 0.0, GAP, a.height) });
+                d.setFrame(after(&sp, r));
             }
         }
+    }
+
+    /// Fades out a page that left the split in view.
+    fn leave(&self, id: Id, l: &Live) {
+        let (win, p, q) = (self.id, l.pane.clone(), l.pane.clone());
+        animate(motion().fade.times(0.8), move || set_alpha(&p, 0.0, true), move || {
+            // Unless it came back meanwhile.
+            if app().win(win).is_none_or(|w| !w.visible().contains(&id)) { q.removeFromSuperview() }
+        });
+    }
+
+    /// Takes a page in the hand by its handle, from `p` in the window. True if the page itself comes along.
+    pub fn grab_page(&self, id: Id, p: CGPoint) -> bool {
+        let d = motion().drag;
+        let mut h = Hand { id, from: p, at: CGPoint::ZERO, lifted: false, small: false };
+        if let Some(l) = self.live(id).filter(|_| d.lift && !reduce_motion()) {
+            let v = &l.pane;
+            // Over everything, to reach the tabs as well.
+            motion::hand_over(v, &self.root);
+            (h.at, h.lifted) = (v.frame().origin, true);
+            let s = layer(v);
+            s.setShadowOpacity(0.35);
+            s.setShadowRadius(20.0);
+            s.setShadowOffset(CGSize::new(0.0, 8.0));
+            v.setAlphaValue(d.opacity);
+            hold(&l, false, motion().tabs.times(0.5));
+        }
+        self.hand.set(Some(h));
+        h.lifted
+    }
+    /// Moves the page in the hand along to `p`. `small` away from the other pages, where it would cover the tabs.
+    pub fn carry_page(&self, p: CGPoint, small: bool) {
+        let Some(mut h) = self.hand.get().filter(|h| h.lifted) else { return };
+        let Some(l) = self.live(h.id) else { return };
+        at_once(|| l.pane.setFrameOrigin(CGPoint::new(h.at.x + p.x - h.from.x, h.at.y - (p.y - h.from.y))));
+        if h.small != small {
+            h.small = small;
+            self.hand.set(Some(h));
+            l.pane.setAlphaValue(if small { 0.7 } else { motion().drag.opacity });
+            hold(&l, small, motion().tabs);
+        }
+    }
+    /// The next layout takes the page from where it was let go to its place.
+    pub fn drop_page(&self) {
+        self.hand.set(None);
+    }
+    /// How the split would lie with the page in the hand let go at `p`, and that page's place in the area.
+    pub fn resettled(&self, id: Id, p: CGPoint) -> Option<(Split, CGRect)> {
+        let h = self.hand.get().filter(|h| h.id == id)?;
+        let x = self.s.borrow().split_of(id)?.clone();
+        let a = self.area.bounds().size;
+        let place = |x: &Split| x.tabs.iter().position(|t| *t == id).map(|i| slots(x, a)[i]);
+        let r = place(&x)?;
+        // By its middle: the handle is at the top, so the pointer would count as being near the edge there.
+        let c = (r.origin.x + r.size.width / 2.0 + p.x - h.from.x, r.origin.y + r.size.height / 2.0 - (p.y - h.from.y));
+        let to = x.moved(id, (c.0 / a.width, c.1 / a.height));
+        let r = place(&to)?;
+        Some((to, r))
     }
 
     /// Clicking in a split pane makes it the active one.
@@ -1333,8 +1417,9 @@ impl Win {
         let n = self.slide_n.get() + 1;
         self.slide_n.set(n);
         animate(motion().slide, move || a.layout(true), move || if let Some(w) = app().win(b) {
-            // Turned around halfway, the window buttons are still on their way.
-            if w.slide_n.get() == n { w.place_lights(false) }
+            // Turned around halfway, everything is still on its way.
+            if w.slide_n.get() != n { return }
+            w.place_lights(false);
             for l in w.visible().into_iter().filter_map(|id| w.live(id)) {
                 set_frame(&l.web, l.clip.bounds(), false);
             }
@@ -1514,6 +1599,36 @@ impl Win {
         }
         unsafe { op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(&self.ns, None, None, std::ptr::null_mut()) };
     }
+}
+
+/// What the pages of a split have between them, along it.
+fn room(x: &Split, a: CGSize) -> f64 {
+    (if x.stacked { a.height } else { a.width }) - GAP * (x.tabs.len() as f64 - 1.0)
+}
+/// Where each page of a split goes in an area of size `a`.
+fn slots(x: &Split, a: CGSize) -> Vec<CGRect> {
+    let (len, total, mut at) = (room(x, a), x.weights.iter().sum::<f64>(), 0.0);
+    x.weights.iter().map(|w| {
+        let size = len * w / total;
+        let r = if x.stacked { rect(0.0, at, a.width, size) } else { rect(at, 0.0, size, a.height) };
+        at += size + GAP;
+        r
+    }).collect()
+}
+/// The gap behind the page at `r`.
+fn after(x: &Split, r: CGRect) -> CGRect {
+    if x.stacked { rect(0.0, r.origin.y + r.size.height, r.size.width, GAP) } else { rect(r.origin.x + r.size.width, 0.0, GAP, r.size.height) }
+}
+/// Where a page hangs from: the middle of its handle.
+fn pin(l: &Live) -> CGPoint {
+    CGPoint::new(l.pane.bounds().size.width / 2.0, 14.0)
+}
+/// Tilts a page in the hand. Its edges move as far as those of a tab, which is much smaller.
+fn hold(l: &Live, small: bool, how: Curve) {
+    let (d, b) = (motion().drag, l.pane.bounds().size);
+    let k = 200.0 / b.width.max(b.height).max(200.0);
+    let to = if small { Pose((160.0 / b.width.max(1.0)).min(1.0), d.tilt) } else { Pose(1.0 + (d.scale - 1.0) * k, d.tilt * k) };
+    motion::lean(&l.pane, pin(l), to, how, true);
 }
 
 fn app_compact() -> bool {

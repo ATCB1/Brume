@@ -4,7 +4,8 @@ use crate::store;
 use crate::util::*;
 use objc2::rc::Retained;
 use objc2_app_kit::*;
-use objc2_core_foundation::{CGPoint, CGRect};
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGPath;
 use objc2_foundation::*;
 use objc2_quartz_core::*;
 use serde::{Deserialize, Serialize};
@@ -45,10 +46,6 @@ impl Curve {
             if b(x1, x2, s) < t / self.secs { lo = s } else { hi = s }
         }
         b(y1, y2, lo)
-    }
-    /// Whether it goes past its goal and comes back.
-    pub fn springs(&self) -> bool {
-        self.curve[1].max(self.curve[3]) > 1.0
     }
     pub fn timing(&self) -> Retained<CAMediaTimingFunction> {
         let [a, b, c, d] = self.curve.map(|v| v as f32);
@@ -240,7 +237,7 @@ fn play<const N: usize>(l: &CALayer, keys: [&str; N], secs: f64, hold: bool, f: 
     for (k, v) in keys.iter().zip(v) {
         let a = CAKeyframeAnimation::animationWithKeyPath(Some(&ns(k)));
         let v = NSArray::from_retained_slice(&v);
-        // Numbers and transforms are what these key paths take.
+        // Numbers, transforms and paths are what these key paths take.
         unsafe { a.setValues(Some(Retained::cast_unchecked::<NSArray>(v).as_ref())) };
         a.setDuration(secs.max(0.001));
         a.setPreferredFrameRateRange(CAFrameRateRange { minimum: 60.0, maximum: 120.0, preferred: 120.0 });
@@ -255,16 +252,52 @@ fn number(v: f64) -> Retained<NSObject> {
     Retained::into_super(Retained::into_super(NSNumber::new_f64(v)))
 }
 
-/// Moves `v` to `to` from wherever it is on screen.
-pub fn travel(v: &NSView, to: CGPoint, how: Curve) {
+const PLACE: [&str; 2] = ["position.x", "position.y"];
+const SIZE: [&str; 2] = ["bounds.size.width", "bounds.size.height"];
+
+/// Moves `v` to `to` from wherever it is on screen, and has it grow or shrink on the way. What is in it is laid
+/// out for its new size at once.
+pub fn travel(v: &NSView, to: CGRect, how: Curve) {
     let l = layer(v);
-    let from = unsafe { l.presentationLayer() }.map_or(l.position(), |p| p.position());
-    at_once(|| v.setFrameOrigin(to));
-    let to = l.position();
-    play(&l, ["position.x", "position.y"], how.secs, false, |t| {
-        let e = how.at(t);
-        [from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e].map(number)
+    let (from, was) = here(&l);
+    at_once(|| v.setFrame(to));
+    let (to, size) = (l.position(), l.bounds().size);
+    let go = |a, b, t| edge(a, b, how, t, 250.0);
+    play(&l, PLACE, how.secs, false, |t| [go(from.x, to.x, t), go(from.y, to.y, t)].map(number));
+    if was == size { return SIZE.iter().for_each(|k| l.removeAnimationForKey(&ns(k))) }
+    play(&l, SIZE, how.secs, false, |t| [go(was.width, size.width, t), go(was.height, size.height, t)].map(number));
+}
+/// Has the shadow of a layer go along with `travel`. `path` gives its outline for a size.
+pub fn shade(l: &CALayer, from: CGSize, to: CGSize, how: Curve, path: impl Fn(CGSize) -> CFRetained<CGPath>) {
+    let go = |a, b, t| edge(a, b, how, t, 250.0);
+    play(l, ["shadowPath"], how.secs, false, |t| {
+        let p = path(CGSize::new(go(from.width, to.width, t), go(from.height, to.height, t)));
+        // Core Graphics paths are valid Objective-C objects.
+        [unsafe { Retained::retain(&*p as *const CGPath as *mut NSObject) }.unwrap()]
     });
+}
+/// Position and size of a layer on screen. While nothing moves it that is what it was told last: Core Animation
+/// would still answer for the last frame, and maybe for the view it was in then.
+fn here(l: &CALayer) -> (CGPoint, CGSize) {
+    let p = |k: &str| unsafe { l.animationForKey(&ns(k)).and_then(|_| l.presentationLayer()) };
+    (p(PLACE[0]).map_or(l.position(), |p| p.position()), p(SIZE[0]).map_or(l.bounds().size, |p| p.bounds().size))
+}
+/// Puts `v` in another view without moving it on screen, also when it is on its way.
+pub fn hand_over(v: &NSView, to: &NSView) {
+    let (l, mut r) = (layer(v), v.frame());
+    let (at, goal) = (here(&l).0, l.position());
+    r.origin = CGPoint::new(r.origin.x + at.x - goal.x, r.origin.y + at.y - goal.y);
+    let r = to.convertRect_fromView(r, unsafe { v.superview() }.as_deref());
+    at_once(|| instantly(|| {
+        PLACE.iter().for_each(|k| l.removeAnimationForKey(&ns(k)));
+        to.addSubview(v);
+        v.setFrame(r);
+    }));
+}
+/// Ends whatever moves or tilts `v`, where it is headed.
+pub fn halt(v: &NSView) {
+    let l = layer(v);
+    PLACE.iter().chain(&SIZE).chain(&["transform"]).for_each(|k| l.removeAnimationForKey(&ns(k)));
 }
 
 /// Size and tilt, in degrees clockwise, around the middle of a view.
@@ -278,23 +311,32 @@ pub fn pose(v: &NSView, from: Pose, to: Pose, how: Curve, hold: bool) {
     if reduce_motion() || from == to || !hold && how.secs == 0.0 {
         return l.removeAnimationForKey(&ns("transform"));
     }
+    swing(&l, middle(v), how.secs, hold, |t| between(from, to, how.at(t)));
+}
+/// As `pose`, but from however `v` is on screen, and around `pin` instead of its middle.
+pub fn lean(v: &NSView, pin: CGPoint, to: Pose, how: Curve, hold: bool) {
+    let l = layer(v);
+    if reduce_motion() || how.secs == 0.0 && !hold { return l.removeAnimationForKey(&ns("transform")) }
+    let from = unsafe { l.presentationLayer() }.map_or(REST, |p| { let m = p.transform(); Pose(m.m11.hypot(m.m12), m.m12.atan2(m.m11).to_degrees()) });
+    swing(&l, pin, how.secs, hold, |t| between(from, to, how.at(t)));
+}
+fn between(a: Pose, b: Pose, e: f64) -> Pose {
+    Pose(a.0 + (b.0 - a.0) * e, a.1 + (b.1 - a.1) * e)
+}
+fn middle(v: &NSView) -> CGPoint {
     let b = v.bounds().size;
-    swing(&l, (b.width, b.height), how.secs, hold, |t| {
-        let e = how.at(t);
-        Pose(from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e)
-    });
+    CGPoint::new(b.width / 2.0, b.height / 2.0)
 }
 /// Knocks `v` over by `tilt` degrees and lets it spring back.
 pub fn knock(v: &NSView, tilt: f64, how: Curve) {
     if reduce_motion() || tilt == 0.0 || how.secs == 0.0 { return }
-    let b = v.bounds().size;
     let hit = how.secs * 0.12;
-    swing(&layer(v), (b.width, b.height), hit + how.secs, false, |t| Pose(1.0, tilt * if t < hit { t / hit } else { 1.0 - how.at(t - hit) }));
+    swing(&layer(v), middle(v), hit + how.secs, false, |t| Pose(1.0, tilt * if t < hit { t / hit } else { 1.0 - how.at(t - hit) }));
 }
-fn swing(l: &CALayer, (w, h): (f64, f64), secs: f64, hold: bool, f: impl Fn(f64) -> Pose) {
+fn swing(l: &CALayer, pin: CGPoint, secs: f64, hold: bool, f: impl Fn(f64) -> Pose) {
     // AppKit's layers turn around a corner.
-    let c = l.anchorPoint();
-    let (x, y) = (w * (0.5 - c.x), h * (0.5 - c.y));
+    let (c, b) = (l.anchorPoint(), l.bounds().size);
+    let (x, y) = (pin.x - b.width * c.x, pin.y - b.height * c.y);
     play(l, ["transform"], secs, hold, |t| {
         let Pose(s, a) = f(t);
         let m = CATransform3D::new_translation(x, y, 0.0).rotate(a.to_radians(), 0.0, 0.0, 1.0).scale(s, s, 1.0).translate(-x, -y, 0.0);
@@ -307,10 +349,10 @@ pub fn pop(v: &NSView) {
     pose(v, Pose(m.pop.scale, 0.0), REST, m.pop.how, false);
 }
 
-/// One side of a highlight on its way, `t` seconds in. On a long way it overshoots no further than on a short one.
-fn edge(a: f64, b: f64, how: Curve, t: f64) -> f64 {
+/// Something on its way from `a` to `b`, `t` seconds in. Over more than `far` it overshoots no further than over that.
+fn edge(a: f64, b: f64, how: Curve, t: f64, far: f64) -> f64 {
     let e = how.at(t);
-    let e = if e > 1.0 { 1.0 + (e - 1.0) * (80.0 / (b - a).abs().max(80.0)) } else { e };
+    let e = if e > 1.0 { 1.0 + (e - 1.0) * (far / (b - a).abs().max(far)) } else { e };
     a + (b - a) * e
 }
 /// Where the highlight is after `t` seconds: the edge in front leads and the one behind trails.
@@ -318,7 +360,7 @@ fn stretch(from: CGRect, to: CGRect, s: &Select, t: f64) -> CGRect {
     let side = |a: (f64, f64), b: (f64, f64)| {
         let d = (b.0 + b.1) - (a.0 + a.1);
         let (lo, hi) = if d > 0.0 { (s.trail, s.lead) } else if d < 0.0 { (s.lead, s.trail) } else { (s.lead, s.lead) };
-        let (lo, hi) = (edge(a.0, b.0, lo, t), edge(a.1, b.1, hi, t));
+        let (lo, hi) = (edge(a.0, b.0, lo, t, 80.0), edge(a.1, b.1, hi, t, 80.0));
         (lo, hi.max(lo))
     };
     let span = |r: CGRect| ((r.origin.x, r.origin.x + r.size.width), (r.origin.y, r.origin.y + r.size.height));

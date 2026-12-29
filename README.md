@@ -104,7 +104,9 @@ Each update is signed, and Brume refuses a package whose signature is wrong. Run
 | `⇧⌘⌫` | Clear a period of the history |
 | Right-click a tab | Compact mode, icons only and more |
 | Drag a tab onto the page | Split view |
+| Drag a split page's handle | Swap it with another page, or put it above or below |
 | Drag a split page's handle onto the tabs | Take it out of the split |
+| Drag a split tab along its line | Swap the pages |
 | Drag a file from the downloads list | Drop it on a page or in Finder |
 | Drag a tab to the top | Essentials |
 
