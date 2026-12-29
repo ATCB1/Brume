@@ -89,7 +89,7 @@ Each update is signed, and Brume refuses a package whose signature is wrong. Run
 | Shortcut | Action |
 |---|---|
 | `⌘T` / `⌘L` | New tab or search / edit the address |
-| `yt` and a space, in the address bar | Search YouTube. `⌫` goes back to the usual search |
+| `yt` and a space, in the address bar | Search YouTube. `⌫` goes back to the usual search. Add other sites in the settings |
 | `⌘W` / `⇧⌘T` | Close the tab / bring back the last closed one |
 | `⌘S` | Compact mode |
 | `⌥⌘V` / `⌥⌘U` | Split with the last used tab / take the tab out of the split |

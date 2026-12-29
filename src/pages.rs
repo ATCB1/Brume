@@ -249,6 +249,22 @@ fn handle(b: &Value, r: Reply) {
                 Err(e) => json!({"error": e}),
             }));
         }
+        "site_search_add" => {
+            let new = address::SiteSearch::new(&text("key"), &text("name"), &text("url"), &app().settings.borrow().site_searches);
+            match new {
+                Ok(x) => {
+                    app().settings.borrow_mut().site_searches.push(x);
+                    app().save_settings();
+                    state()
+                }
+                Err(e) => json!({"error": e}),
+            }
+        }
+        "site_search_remove" => {
+            app().settings.borrow_mut().site_searches.retain(|s| s.key != text("key"));
+            app().save_settings();
+            state()
+        }
         "packs_folder" => {
             let d = crate::motion::folder();
             let _ = std::fs::create_dir_all(&d);

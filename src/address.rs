@@ -22,6 +22,27 @@ impl SiteSearch {
     pub fn youtube() -> SiteSearch {
         SiteSearch { key: "yt".into(), name: "YouTube".into(), url: "https://www.youtube.com/results?search_query=%s".into() }
     }
+    /// One the user made, or what is wrong with it. `all` are those there are.
+    pub fn new(key: &str, name: &str, url: &str, all: &[SiteSearch]) -> Result<SiteSearch, String> {
+        let (key, name, url) = (key.trim(), name.trim(), url.trim());
+        if key.is_empty() || key.chars().count() > 20 || key.contains(char::is_whitespace) {
+            return Err("The shortcut must be one short word, such as yt.".into());
+        }
+        if let Some(s) = all.iter().find(|s| s.key.to_lowercase() == key.to_lowercase()) {
+            return Err(format!("{} is already the shortcut for {}.", s.key, s.name));
+        }
+        if name.is_empty() || name.chars().count() > 40 {
+            return Err("Give the site a short name.".into());
+        }
+        let url = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
+        if !(url.starts_with("https://") || url.starts_with("http://")) || url.contains(char::is_whitespace) || !looks_like_host(host(&url)) {
+            return Err("This is not the address of a site.".into());
+        }
+        if !url.contains("%s") {
+            return Err("The address needs %s where the words you search for go.".into());
+        }
+        Ok(SiteSearch { key: key.into(), name: name.into(), url })
+    }
     pub fn search(&self, q: &str) -> String {
         self.url.replace("%s", &encode(q.trim()))
     }
@@ -235,6 +256,13 @@ mod tests {
         let y = &all[0];
         assert_eq!(y.search(" lofi & beats "), "https://www.youtube.com/results?search_query=lofi%20%26%20beats");
         assert_eq!(y.home(), "https://www.youtube.com/");
+        let new = |k, n, u| SiteSearch::new(k, n, u, &all[..1]);
+        let w = new(" w ", "Wikipedia", "en.wikipedia.org/w/index.php?search=%s").unwrap();
+        assert_eq!((w.key.as_str(), w.search("a b")), ("w", "https://en.wikipedia.org/w/index.php?search=a%20b".into()));
+        assert!(new("gh", "GitHub", "http://localhost:3000/?q=%s").is_ok());
+        for (k, n, u) in [("", "A", "https://a.com/%s"), ("a b", "A", "https://a.com/%s"), ("YT", "Other", "https://a.com/%s"), ("a", " ", "https://a.com/%s"), ("a", "A", "https://a.com/"), ("a", "A", "javascript://a.com/%s"), ("a", "A", "file:///%s"), ("a", "A", "https://%s.com/"), ("a", "A", "https://%s"), ("a", "A", "")] {
+            assert!(new(k, n, u).is_err(), "{k} {n} {u}");
+        }
         assert!(y.has("https://m.youtube.com/watch?v=1") && !y.has("https://notyoutube.com/") && !y.has("https://youtube.com.evil.com/"));
     }
     #[test]

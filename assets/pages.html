@@ -24,6 +24,7 @@ button.x{border:0;background:none;color:var(--dim);padding:4px 8px}
 button:disabled{opacity:.5;cursor:default}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 input[type=search]{width:100%;border:1px solid var(--line);background:var(--card);border-radius:10px;padding:9px 14px;margin-bottom:12px}
+input[type=text]{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:5px 10px;min-width:0}
 input[type=datetime-local]{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:4px 8px}
 [hidden]{display:none!important}
 .bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:12px}
@@ -38,7 +39,7 @@ input[type=checkbox]:checked::after{transform:translateX(16px)}
 .row b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row span{color:var(--dim);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;max-width:200px}
 .row time{color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums;width:44px;flex:none}
-.bad{color:var(--bad)}
+.bad,.set p.bad{color:var(--bad)}
 progress{width:110px;accent-color:var(--accent)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 @media (max-width:640px){body{grid-template-columns:1fr;gap:20px;padding:24px 20px}nav{position:static;flex-direction:row;flex-wrap:wrap}}
@@ -61,6 +62,15 @@ const pick=(opts,val,label,f)=>{const s=el('select',{'aria-label':label,onchange
 const go=u=>e=>{e.preventDefault();call('open',{url:u})};
 const confirmBtn=(t,sure,f)=>{const b=el('button',{onclick:async()=>{if(b.dataset.sure){b.disabled=true;await f(b)}else{b.dataset.sure=1;b.textContent=sure;setTimeout(()=>{delete b.dataset.sure;if(!b.disabled)b.textContent=t},4000)}}},t);return b};
 
+// A site to search from the address bar. The app checks what is typed and says what is wrong.
+function shortcut(){
+  const box=(hint,label,width)=>el('input',{type:'text',placeholder:hint,'aria-label':label,style:`flex:${width}`,spellcheck:false,autocomplete:'off'});
+  const name=box('Wikipedia','Name of the site','1 1 110px'),key=box('w','Shortcut','0 1 70px'),url=box('https://en.wikipedia.org/w/index.php?search=%s','Address of its search','3 1 260px');
+  const tip='Search the site for any word, copy the address of the results and put %s in place of the word.',note=el('p',{'aria-live':'polite'},tip);
+  return el('div',{className:'set'},el('div',{},'Add a search shortcut',note,
+    el('form',{className:'bar',style:'margin:10px 0 0',onsubmit:async e=>{e.preventDefault();const r=await call('site_search_add',{name:name.value,key:key.value,url:url.value});if(r.error){note.textContent=r.error;note.className='bad'}else settings(r)},
+      oninput:()=>{note.textContent=tip;note.className=''}},name,key,url,el('button',{},'Add'))));
+}
 async function settings(s){
   s=s||await call('state');const c=s.settings,put=(key,value)=>call('set',{key,value}).then(settings);
   const filters=el('button',{onclick:async()=>{filters.disabled=true;filters.textContent='Updating…';const r=await call('update_filters');if(r.error){note.textContent=r.error;note.className='bad';filters.disabled=false;filters.textContent='Try again'}else settings(r)}},c.filters_updated?'Update':'Get full lists');
@@ -73,6 +83,8 @@ async function settings(s){
     el('h2',{},'Search'),
     set('Search engine','Used by the address bar.',pick(s.engines.map((e,i)=>[i,e]),c.engine,'Search engine',v=>put('engine',v))),
     set('Search suggestions',s.suggests[c.engine]?'Sends what you type to '+s.engines[c.engine]+'. Never in private windows.':s.engines[c.engine]+' is not supported. Try Google or DuckDuckGo.',toggle(c.suggest,'Search suggestions',v=>put('suggest',v))),
+    ...c.site_searches.map(x=>set(x.name,`Type ${x.key} and a space in the address bar.`,el('button',{'aria-label':'Remove '+x.name,onclick:()=>call('site_search_remove',{key:x.key}).then(settings)},'Remove'))),
+    shortcut(),
     set('Default browser','macOS asks you to confirm.',el('button',{onclick:()=>call('make_default')},'Make default')),
     el('h2',{},'Layout'),
     set('Tabs','',pick([[0,'On the left'],[1,'On the right'],[2,'On top']],c.tabs,'Position of the tabs',v=>put('tabs',v))),
