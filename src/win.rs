@@ -153,6 +153,8 @@ pub struct Win {
     grips: RefCell<Vec<Retained<Pan>>>,
     pub compact: Cell<bool>,
     pub reveal: Cell<bool>,
+    /// Counts slides, so one that was turned around does not end the next.
+    slide_n: Cell<u64>,
     private_data: OnceCell<Retained<WKWebsiteDataStore>>,
     private_pool: OnceCell<Retained<web::Pool>>,
     /// What the page menu asked to do with the next link WebKit hands over, and when.
@@ -182,11 +184,18 @@ define_class!(
         fn moved(&self, _n: &NSNotification) { app().touch() }
         #[unsafe(method(windowDidResize:))]
         fn resized(&self, _n: &NSNotification) {
-            if let Some(w) = app().win(*self.ivars()) { w.place_lights() }
+            if let Some(w) = app().win(*self.ivars()) { w.place_lights(false) }
         }
         #[unsafe(method(windowDidExitFullScreen:))]
         fn unfull(&self, _n: &NSNotification) {
-            if let Some(w) = app().win(*self.ivars()) { w.place_lights() }
+            if let Some(w) = app().win(*self.ivars()) { w.place_lights(false) }
+        }
+    }
+    impl WinDelegate {
+        /// From the tracking area over the whole window.
+        #[unsafe(method(mouseExited:))]
+        fn left(&self, _e: &NSEvent) {
+            if let Some(w) = app().win(*self.ivars()) { w.mouse_left(w.pointer()) }
         }
     }
 );
@@ -274,11 +283,15 @@ impl Win {
             grips: RefCell::default(),
             compact: Cell::new(compact),
             reveal: Cell::new(false),
+            slide_n: Cell::new(0),
             private_data: OnceCell::new(),
             private_pool: OnceCell::new(),
             next_link: Cell::new(None),
             del,
         });
+        let o = NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveInKeyWindow | NSTrackingAreaOptions::InVisibleRect;
+        let t = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), w.root.bounds(), o, Some(&w.del), None) };
+        w.root.addTrackingArea(&t);
         let _ = w.root.ivars().on_layout.set(Box::new(move || if let Some(w) = app().win(id) { w.layout(false) }));
         let _ = w.root.ivars().on_theme.set(Box::new(move || if let Some(w) = app().win(id) { w.repaint() }));
         w
@@ -289,7 +302,7 @@ impl Win {
         self.refresh(false);
         self.layout(false);
         self.ns.makeKeyAndOrderFront(None);
-        self.place_lights();
+        self.place_lights(false);
         let _ = &self.del;
     }
 
@@ -316,16 +329,33 @@ impl Win {
     }
 
     /// Lines the window buttons up with the row they share, and hides them with it.
-    pub fn place_lights(&self) {
+    /// With `anim` they slide along with it, and are only hidden by the call that follows.
+    pub fn place_lights(&self, anim: bool) {
         let full = self.ns.styleMask().contains(NSWindowStyleMask::FullScreen);
         let k = self.look();
         let g = geo(k);
         let (r, hidden) = match g.lights { Lights::Tabs => (g.tabs, k.hide.0), Lights::Bar => (g.bar, k.hide.1) };
         let (x, y) = if g.lights == Lights::Tabs && k.tabs != 2 { (r.origin.x + 18.0, r.origin.y + 20.0) } else { (r.origin.x.max(GAP) + 10.0, r.origin.y + r.size.height / 2.0) };
-        for (i, b) in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton].into_iter().enumerate() {
-            let Some(b) = self.ns.standardWindowButton(b) else { continue };
-            b.setHidden(hidden && !k.reveal && !full);
-            if !full && let Some(h) = unsafe { b.superview() }.map(|v| v.frame().size.height) {
+        let hide = hidden && !k.reveal && !full;
+        let all = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton].map(|b| self.ns.standardWindowButton(b));
+        if !(anim && hide) && all.iter().flatten().any(|b| b.isHidden() != hide) {
+            // macOS moves all three back to its own place when one is shown or hidden: right in full
+            // screen, but otherwise they are put where they were before any of them starts to slide.
+            at_once(|| {
+                let was = all.each_ref().map(|b| b.as_ref().map(|b| b.frame().origin));
+                all.iter().flatten().for_each(|b| b.setHidden(hide));
+                for (b, o) in all.iter().zip(was).filter(|_| !full) {
+                    if let Some((b, o)) = b.as_ref().zip(o) { b.setFrameOrigin(o) }
+                }
+            });
+        }
+        if full {
+            return;
+        }
+        for (i, b) in all.iter().enumerate() {
+            let Some(b) = b else { continue };
+            if let Some(h) = unsafe { b.superview() }.map(|v| v.frame().size.height) {
+                // Not through `animator()`: that moves them from this thread, out of step with the sidebar.
                 b.setFrameOrigin(CGPoint::new(x + 20.0 * i as f64, (h - y - b.frame().size.height / 2.0).max(0.0)));
             }
         }
@@ -360,7 +390,7 @@ impl Win {
             self.dls.place(self);
         }
         self.place_toast();
-        self.place_lights();
+        self.place_lights(anim);
     }
 
     pub fn repaint(self: &Rc<Self>) {
@@ -385,9 +415,9 @@ impl Win {
     /// Rebuilds the sidebar from the session.
     pub fn refresh(self: &Rc<Self>, anim: bool) {
         self.side.refresh(self, anim);
-        // Not drawn, but Mission Control, the Window menu and VoiceOver use it.
+        // Not drawn, but the Dock, Mission Control, the Window menu and VoiceOver use it.
         let t = { let s = self.s.borrow(); s.active().and_then(|a| s.tab(a)).map(|t| t.label().to_string()) };
-        self.ns.setTitle(&ns(t.as_deref().unwrap_or("Brume")));
+        self.ns.setTitle(&ns(&brief(t.as_deref().unwrap_or("Brume"))));
         if !self.private {
             app().touch();
         }
@@ -1285,8 +1315,11 @@ impl Win {
     }
     pub fn animate_layout(self: &Rc<Self>) {
         let (a, b) = (self.clone(), self.id);
+        let n = self.slide_n.get() + 1;
+        self.slide_n.set(n);
         animate(0.35, move || a.layout(true), move || if let Some(w) = app().win(b) {
-            w.place_lights();
+            // Turned around halfway, the window buttons are still on their way.
+            if w.slide_n.get() == n { w.place_lights(false) }
             for l in w.visible().into_iter().filter_map(|id| w.live(id)) {
                 set_frame(&l.web, l.clip.bounds(), false);
             }
@@ -1304,6 +1337,34 @@ impl Win {
             self.reveal.set(want);
             self.animate_layout();
         }
+    }
+
+    /// Where the pointer is now, also outside the window.
+    fn pointer(&self) -> CGPoint {
+        self.root.convertPoint_fromView(self.ns.mouseLocationOutsideOfEventStream(), None)
+    }
+    /// A quick pointer jumps over the edge, onto another screen for one, without ever being seen on it.
+    pub fn mouse_left(self: &Rc<Self>, p: CGPoint) {
+        if !self.compact.get() {
+            return;
+        }
+        if !self.reveal.get() {
+            if !crossed(self.look(), (p.x, p.y)) {
+                return;
+            }
+            self.reveal.set(true);
+            self.animate_layout();
+        }
+        // Nothing is heard from the pointer out there. Time to come back, then it hides again.
+        let id = self.id;
+        later(1.0, move || if let Some(w) = app().win(id) {
+            let (p, b) = (w.pointer(), w.root.bounds().size);
+            let inside = p.x >= 0.0 && p.x <= b.width && p.y >= 0.0 && p.y <= b.height;
+            if w.compact.get() && w.reveal.get() && !inside {
+                w.reveal.set(false);
+                w.animate_layout();
+            }
+        });
     }
 
     pub fn toast(&self, t: &str) {
@@ -1466,7 +1527,15 @@ fn reveals(k: Look, p: (f64, f64)) -> bool {
         return k.hide.0 && if k.tabs == 2 { above(g.tabs) } else { near(g.tabs) } || k.hide.1 && above(g.bar);
     }
     let top = k.hide.1 || k.hide.0 && k.tabs == 2;
-    top && p.1 <= 5.0 || k.hide.0 && (k.tabs == 0 && p.0 <= 5.0 || k.tabs == 1 && p.0 >= k.size.0 - 5.0)
+    // All of the empty space beside the page.
+    let e = k.margin.max(5.0);
+    top && p.1 <= e || k.hide.0 && (k.tabs == 0 && p.0 <= e || k.tabs == 1 && p.0 >= k.size.0 - e)
+}
+/// Whether a pointer that is now at `p`, outside the window, left over the edge where something hides.
+fn crossed(k: Look, p: (f64, f64)) -> bool {
+    let ((w, h), (x, y)) = (k.size, p);
+    let (across, along) = ((0.0..=w).contains(&x), (0.0..=h).contains(&y));
+    across != along && reveals(k, (x.clamp(0.0, w), y.clamp(0.0, h)))
 }
 
 /// Core Graphics colours are valid Objective-C objects, which is what the gradient expects.
@@ -1549,6 +1618,12 @@ mod tests {
                 let edge = if hide.1 || tabs == 2 { (450.0, 1.0) } else if tabs == 0 { (1.0, 300.0) } else { (899.0, 300.0) };
                 assert!(reveals(shut, edge), "{what}");
                 assert!(reveals(Look { reveal: true, ..k }, edge), "stays open at the edge, {what}");
+                // Jumping over that edge counts too, but not over a corner or the edge across.
+                let far = |v: f64, end: f64| if v == 1.0 { -300.0 } else if v == end - 1.0 { end + 300.0 } else { v };
+                let (x, y) = (far(edge.0, 900.0), far(edge.1, 600.0));
+                assert!(crossed(shut, (x, y)), "{what}");
+                assert!(!crossed(shut, (450.0, 900.0)) && !crossed(shut, (-300.0, 900.0)) && !crossed(shut, (450.0, 300.0)), "{what}");
+                assert_eq!(crossed(shut, (1200.0, 300.0)), hide.0 && tabs == 1, "{what}");
             }
         }
     }

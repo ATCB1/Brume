@@ -106,6 +106,16 @@ pub fn panel(radius: CGFloat) -> Retained<NSVisualEffectView> {
     v
 }
 
+/// A page title short enough for a menu, which gets as wide as its longest line. Characters from
+/// Chinese, Japanese and Korean and emoji take the room of two.
+pub fn brief(t: &str) -> String {
+    const MAX: usize = 40;
+    let mut n = 0;
+    let cut = t.char_indices().find(|(_, c)| { n += if *c as u32 >= 0x1100 { 2 } else { 1 }; n > MAX });
+    // Not between the parts of an emoji.
+    cut.map_or(t.into(), |(i, _)| format!("{}\u{2026}", t[..i].trim_end_matches([' ', '\u{200d}'])))
+}
+
 /// Has VoiceOver speak something that only appears on screen.
 pub fn announce(w: &NSWindow, t: &str) {
     unsafe {
@@ -430,6 +440,15 @@ mod tests {
         assert!((0.1..10.0).contains(&(b.1 - a.1)), "{}", b.1 - a.1);
         assert_eq!(usage(-1), (0, 0.0));
     }
+    #[test]
+    fn long_titles_are_cut() {
+        assert_eq!(brief("Brume"), "Brume");
+        assert_eq!(brief(&"a".repeat(40)), "a".repeat(40));
+        assert_eq!(brief(&"a".repeat(41)), "a".repeat(40) + "\u{2026}");
+        assert_eq!(brief(&"\u{673a}".repeat(100)), "\u{673a}".repeat(20) + "\u{2026}");
+        assert_eq!(brief(&format!("{} {}", "a".repeat(39), "b".repeat(9))), "a".repeat(39) + "\u{2026}");
+    }
+
     #[test]
     fn free_colours_survive() {
         let (a, z) = ([1.0, 0.2, 0.0], [0.0, 0.4, 1.0]);
