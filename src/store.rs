@@ -87,6 +87,10 @@ pub struct Settings {
     pub recent_tabs: bool,
     /// Animate even when macOS asks apps to reduce motion.
     pub motion: bool,
+    /// The animation pack in use, by its id.
+    pub pack: String,
+    /// 2 plays it in half the time.
+    pub pack_speed: f64,
     /// 0 follows macOS, 1 light, 2 dark.
     pub look: usize,
     /// Sends Global Privacy Control, the successor of Do Not Track.
@@ -121,7 +125,7 @@ impl Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { engine: 0, sleep_minutes: 10, block_ads: true, ad_exceptions: vec![], sidebar_width: 240.0, compact: false, compact_hide: 0, tabs: 0, icons_only: false, margin: 8.0, corners: 10.0, row: 36.0, tint: 1.0, top_bar: false, ext_icons: true, new_tab_button: true, close_left: false, recent_tabs: false, motion: false, look: 0, no_track: true, offer_passwords: true, passkeys: false, suggest: false, zooms: Default::default(), keep_cookies: vec![], cookie_visits: 10, filters_updated: 0, updates: true, update_later: String::new() }
+        Settings { engine: 0, sleep_minutes: 10, block_ads: true, ad_exceptions: vec![], sidebar_width: 240.0, compact: false, compact_hide: 0, tabs: 0, icons_only: false, margin: 8.0, corners: 10.0, row: 36.0, tint: 1.0, top_bar: false, ext_icons: true, new_tab_button: true, close_left: false, recent_tabs: false, motion: false, pack: "fluid".into(), pack_speed: 1.0, look: 0, no_track: true, offer_passwords: true, passkeys: false, suggest: false, zooms: Default::default(), keep_cookies: vec![], cookie_visits: 10, filters_updated: 0, updates: true, update_later: String::new() }
     }
 }
 

@@ -3,6 +3,7 @@ use crate::app::app;
 use crate::model::Id;
 use crate::sidebar::with;
 use crate::store::Entry;
+use crate::motion::{motion, pop};
 use crate::util::*;
 use crate::views::{Btn, Pan, Row, RowData, RowEvents};
 use crate::web::Kind;
@@ -147,7 +148,8 @@ impl UrlBar {
         let to = self.card.frame();
         self.card.setFrame(rect(to.origin.x, to.origin.y - 14.0, to.size.width, to.size.height));
         let (s, c) = (self.shade.clone(), self.card.clone());
-        animate(0.2, move || {
+        pop(&c);
+        animate(motion().pop.how.times(0.625), move || {
             set_alpha(&s, 1.0, true);
             set_frame(&c, to, true);
         }, || {});
@@ -158,7 +160,7 @@ impl UrlBar {
             return;
         }
         let (s, s2) = (self.shade.clone(), self.shade.clone());
-        animate(0.12, move || set_alpha(&s, 0.0, true), move || if s2.alphaValue() < 0.05 { s2.setHidden(true) });
+        animate(motion().fade.times(0.6), move || set_alpha(&s, 0.0, true), move || if s2.alphaValue() < 0.05 { s2.setHidden(true) });
         match w.active_live() {
             Some(l) => w.ns.makeFirstResponder(Some(&l.web)),
             None => w.ns.makeFirstResponder(None),
@@ -285,8 +287,10 @@ impl UrlBar {
         self.asked.set(self.asked.get() + 1);
         let s = self.sel.get();
         self.sel.set(if s == usize::MAX { if d > 0 { 0 } else { n - 1 } } else { (s as isize + d).rem_euclid(n as isize) as usize });
+        let was = self.rows.borrow().iter().find_map(|r| r.lit());
         self.draw();
         if let (Some(r), Some(w)) = (self.rows.borrow().get(self.sel.get()), self.card.window()) {
+            r.glide(was);
             announce(&w, &r.text());
         }
     }
@@ -381,6 +385,7 @@ impl Switcher {
         let (wd, h) = (420f64.min(b.width - 40.0), ids.len() as f64 * 40.0 + 14.0);
         self.pan.setFrame(rect((b.width - wd) / 2.0, ((b.height - h) / 2.0).max(8.0), wd, h));
         self.blur.setFrame(rect(0.0, 0.0, wd, h));
+        let was = self.rows.borrow().iter().find_map(|r| r.lit()).filter(|_| !self.pan.isHidden());
         for (i, r) in self.rows.borrow().iter().enumerate() {
             let t = ids.get(i).and_then(|id| w.s.borrow().tab(*id).cloned());
             r.setHidden(t.is_none());
@@ -388,7 +393,9 @@ impl Switcher {
             r.setFrame(rect(8.0, 8.0 + i as f64 * 40.0, wd - 16.0, 38.0));
             r.update(RowData { text: t.label().into(), icon: app().icon(&t.url), symbol: "globe", selected: i == self.at.get(), ..Default::default() });
         }
+        if self.pan.isHidden() { pop(&self.pan) }
         self.pan.setHidden(false);
+        if let Some(r) = self.rows.borrow().get(self.at.get()) { r.glide(was) }
     }
 
     pub fn commit(&self, w: &Rc<Win>) {
@@ -466,6 +473,7 @@ impl FindBar {
         if w.active_live().is_none() {
             return;
         }
+        if self.pan.isHidden() { pop(&self.pan) }
         self.pan.setHidden(false);
         w.ns.makeFirstResponder(Some(&self.field));
         unsafe { self.field.selectText(None) };

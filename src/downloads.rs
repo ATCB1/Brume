@@ -116,6 +116,7 @@ impl Downloads {
         self.pan.setHidden(false);
         self.refresh(w);
         fade(&self.pan);
+        crate::motion::pop(&self.pan);
         self.follow();
     }
 

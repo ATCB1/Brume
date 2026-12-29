@@ -7,6 +7,7 @@ mod cookies;
 mod downloads;
 mod ext;
 mod model;
+mod motion;
 mod pages;
 mod passkey;
 mod sidebar;

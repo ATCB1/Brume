@@ -3,6 +3,7 @@ use crate::app::app;
 use crate::bar::{FindBar, Switcher, UrlBar};
 use crate::downloads::Downloads;
 use crate::model::{Id, Section, Session};
+use crate::motion::{motion, pop};
 use crate::sidebar::Sidebar;
 use crate::util::*;
 use crate::views::{Btn, Pan};
@@ -352,11 +353,13 @@ impl Win {
         if full {
             return;
         }
+        let slide = motion().slide;
         for (i, b) in all.iter().enumerate() {
             let Some(b) = b else { continue };
             if let Some(h) = unsafe { b.superview() }.map(|v| v.frame().size.height) {
+                let at = CGPoint::new(x + 20.0 * i as f64, (h - y - b.frame().size.height / 2.0).max(0.0));
                 // Not through `animator()`: that moves them from this thread, out of step with the sidebar.
-                b.setFrameOrigin(CGPoint::new(x + 20.0 * i as f64, (h - y - b.frame().size.height / 2.0).max(0.0)));
+                if anim && slide.springs() && !reduce_motion() { crate::motion::travel(b, at, slide) } else { b.setFrameOrigin(at) }
             }
         }
     }
@@ -731,7 +734,7 @@ impl Win {
                     l.bar.setAlphaValue(1.0);
                 }
                 let bar = l.bar.clone();
-                animate(0.25, move || {
+                animate(motion().fade.times(1.25), move || {
                     set_frame(&bar, rect(0.0, 0.0, full * p, 2.5), true);
                     set_alpha(&bar, if on { 1.0 } else { 0.0 }, true);
                 }, || {});
@@ -1008,7 +1011,7 @@ impl Win {
                     l.pane.setAlphaValue(0.0);
                     let p = l.pane.clone();
                     // A page that is ready should not make anyone wait for its fade.
-                    animate(if was { 0.08 } else { 0.16 }, move || set_alpha(&p, 1.0, true), || {});
+                    animate(motion().fade.times(if was { 0.4 } else { 0.8 }), move || set_alpha(&p, 1.0, true), || {});
                 }
             }
             at += size + GAP;
@@ -1125,7 +1128,7 @@ impl Win {
         self.root.addSubview_positioned_relativeTo(&l.pane, NSWindowOrderingMode::Below, Some(&self.bar.shade));
         shade.addSubview(&tools);
         *self.glance.borrow_mut() = Some(g);
-        animate(0.32, move || {
+        animate(motion().pop.how, move || {
             set_alpha(&shade, 1.0, true);
             set_alpha(&l.pane, 1.0, true);
             set_frame(&l.pane, to, true);
@@ -1148,7 +1151,7 @@ impl Win {
             return g.shade.removeFromSuperview();
         }
         let (l2, shade, shade2) = (l.clone(), g.shade.clone(), g.shade.clone());
-        animate(0.2, move || {
+        animate(motion().fade, move || {
             set_alpha(&shade, 0.0, true);
             set_alpha(&l.pane, 0.0, true);
             set_frame(&l.pane, g.from, true);
@@ -1164,7 +1167,7 @@ impl Win {
         let (shade, base) = (g.shade.clone(), self.active());
         g.tools.removeFromSuperview();
         g.site.removeFromSuperview();
-        animate(0.2, move || set_alpha(&shade, 0.0, true), move || g.shade.removeFromSuperview());
+        animate(motion().fade, move || set_alpha(&shade, 0.0, true), move || g.shade.removeFromSuperview());
         let Some(l) = self.live(g.tab) else { return };
         l.pane.removeFromSuperview();
         l.pane.setAlphaValue(1.0);
@@ -1317,7 +1320,7 @@ impl Win {
         let (a, b) = (self.clone(), self.id);
         let n = self.slide_n.get() + 1;
         self.slide_n.set(n);
-        animate(0.35, move || a.layout(true), move || if let Some(w) = app().win(b) {
+        animate(motion().slide, move || a.layout(true), move || if let Some(w) = app().win(b) {
             // Turned around halfway, the window buttons are still on their way.
             if w.slide_n.get() == n { w.place_lights(false) }
             for l in w.visible().into_iter().filter_map(|id| w.live(id)) {
@@ -1374,14 +1377,15 @@ impl Win {
         self.place_toast();
         let n = self.toast_n.get() + 1;
         self.toast_n.set(n);
+        if self.toast.isHidden() { pop(&self.toast) }
         self.toast.setHidden(false);
         let (v, id) = (self.toast.clone(), self.id);
-        animate(0.18, move || set_alpha(&v, 1.0, true), || {});
+        animate(motion().fade.times(0.9), move || set_alpha(&v, 1.0, true), || {});
         later(2.2, move || {
             if let Some(w) = app().win(id).filter(|w| w.toast_n.get() == n) {
                 let v = w.toast.clone();
                 // Invisible is not enough: it would still catch clicks meant for the page.
-                animate(0.3, move || set_alpha(&v, 0.0, true), move || if let Some(w) = app().win(id).filter(|w| w.toast_n.get() == n) { w.toast.setHidden(true) });
+                animate(motion().fade.times(1.5), move || set_alpha(&v, 0.0, true), move || if let Some(w) = app().win(id).filter(|w| w.toast_n.get() == n) { w.toast.setHidden(true) });
             }
         });
     }

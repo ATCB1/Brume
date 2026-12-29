@@ -1,4 +1,5 @@
 //! The three view classes the whole interface is made of: `Pan` (container), `Btn` and `Row`.
+use crate::motion::{self, Pose, REST, motion, pose};
 use crate::util::*;
 use objc2::rc::Retained;
 use objc2::Message;
@@ -7,7 +8,7 @@ use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::*;
-use objc2_quartz_core::{CABasicAnimation, CAFrameRateRange, CAMediaTiming};
+use objc2_quartz_core::{CABasicAnimation, CALayer, CATransaction, CAFrameRateRange, CAMediaTiming};
 use std::cell::{Cell, OnceCell, RefCell};
 
 type Hook = OnceCell<Box<dyn Fn()>>;
@@ -130,10 +131,11 @@ define_class!(
         #[unsafe(method(mouseExited:))]
         fn exit(&self, _e: &NSEvent) { self.ivars().hover.set(false); fade(self); self.paint(false) }
         #[unsafe(method(mouseDown:))]
-        fn down(&self, _e: &NSEvent) { self.paint(true) }
+        fn down(&self, _e: &NSEvent) { self.paint(true); self.squeeze(true) }
         #[unsafe(method(mouseUp:))]
         fn up(&self, e: &NSEvent) {
             self.paint(false);
+            self.squeeze(false);
             let p = self.convertPoint_fromView(e.locationInWindow(), None);
             let b = self.bounds().size;
             if p.x >= 0.0 && p.y >= 0.0 && p.x <= b.width && p.y <= b.height { self.press(); }
@@ -226,6 +228,14 @@ impl Btn {
             _ => false,
         }
     }
+    /// Gives a little under the pointer, and springs back.
+    fn squeeze(&self, down: bool) {
+        let p = motion().press;
+        if self.ivars().off.get() || p.scale == 1.0 { return }
+        // A wide button would shrink by far more at its ends than an icon does.
+        let small = Pose(1.0 - (1.0 - p.scale) * (40.0 / self.bounds().size.width.max(40.0)), 0.0);
+        if down { pose(self, REST, small, motion().fade.times(0.4), true) } else { pose(self, small, REST, p.how, false) }
+    }
     fn paint(&self, down: bool) {
         let iv = self.ivars();
         let a = if iv.off.get() { 0.0 } else if down { 0.2 } else if iv.hover.get() { 0.12 } else if iv.on.get() { 0.16 } else { 0.0 };
@@ -302,6 +312,11 @@ pub struct RowIvars {
     data: RefCell<RowData>,
     ev: std::rc::Rc<dyn RowEvents>,
     hover: Cell<bool>,
+    /// The highlight while it is on its way here, and a count so that only the last one ends it.
+    glide: RefCell<Option<Retained<CALayer>>>,
+    glides: Cell<u64>,
+    /// In the hand, off the list.
+    lifted: Cell<bool>,
 }
 define_class!(
     /// A tab, folder or essential tile in the sidebar.
@@ -358,10 +373,12 @@ impl Row {
         let icon = NSImageView::new(mtm());
         icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         layer(&icon).setCornerRadius(3.0);
-        let iv = RowIvars { icon, text: label(13.0, false), close: OnceCell::new(), sound: OnceCell::new(), data: RefCell::new(RowData { text: "\0".into(), ..Default::default() }), ev: ev.clone(), hover: Cell::new(false) };
+        let iv = RowIvars { icon, text: label(13.0, false), close: OnceCell::new(), sound: OnceCell::new(), data: RefCell::new(RowData { text: "\0".into(), ..Default::default() }), ev: ev.clone(), hover: Cell::new(false), glide: RefCell::default(), glides: Cell::new(0), lifted: Cell::new(false) };
         let this = Self::alloc(mtm()).set_ivars(iv);
         let v: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 0.0, 0.0)] };
         layer(&v).setCornerRadius(9.0);
+        // The highlight starts out at another row, and a tab in the hand has a shadow.
+        v.setClipsToBounds(false);
         v.addSubview(&v.ivars().icon);
         v.addSubview(&v.ivars().text);
         let e = ev.clone();
@@ -427,7 +444,53 @@ impl Row {
             }
         }
         self.arrange();
+        if !d.selected { self.land() }
         self.paint();
+    }
+
+    /// Where the highlight is right now, if this is the selected one: in which view, and there.
+    pub fn lit(&self) -> Option<(Retained<NSView>, CGRect)> {
+        if !self.ivars().data.borrow().selected || self.isHiddenOrHasHiddenAncestor() { return None }
+        let (o, mut r) = (self.frame().origin, self.bounds());
+        if let Some(p) = self.ivars().glide.borrow().as_ref().and_then(|g| unsafe { g.presentationLayer() }) { r = p.frame() }
+        r.origin.x += o.x;
+        r.origin.y += o.y;
+        Some((unsafe { self.superview() }?, r))
+    }
+    /// Has the highlight come over from `was`, which `lit` gave, instead of appearing here.
+    pub fn glide(&self, was: Option<(Retained<NSView>, CGRect)>) {
+        let (Some((v, mut from)), iv, m) = (was, self.ivars(), motion()) else { return };
+        let (f, to) = (self.frame(), self.bounds());
+        let near = unsafe { self.superview() }.is_some_and(|p| std::ptr::eq(&*p, &*v));
+        if !near || f == from || !iv.data.borrow().selected || to.size.width == 0.0 || m.select.lead.secs == 0.0 || reduce_motion() { return }
+        from.origin.x -= f.origin.x;
+        from.origin.y -= f.origin.y;
+        self.land();
+        let g = CALayer::new();
+        let l = layer(self);
+        instantly(|| {
+            g.setFrame(to);
+            g.setCornerRadius(l.cornerRadius());
+            l.insertSublayer_atIndex(&g, 0);
+            // Under the titles it passes on the way.
+            l.setZPosition(-1.0);
+        });
+        let secs = motion::glide(&g, from, to);
+        iv.glide.replace(Some(g));
+        self.paint();
+        motion::knock(&iv.icon, m.select.icon_tilt, m.select.lead);
+        let (n, me) = (iv.glides.get() + 1, self.retain());
+        iv.glides.set(n);
+        later(secs, move || if me.ivars().glides.get() == n { me.land(); me.paint() });
+    }
+    /// Ends the highlight's way here.
+    fn land(&self) {
+        let Some(g) = self.ivars().glide.take() else { return };
+        instantly(|| {
+            g.removeFromSuperlayer();
+            let l = layer(self);
+            if l.zPosition() < 0.0 { l.setZPosition(0.0) }
+        });
     }
 
     pub fn paint(&self) {
@@ -446,15 +509,21 @@ impl Row {
         } else {
             None
         };
-        fill(self, c.as_deref());
         let l = layer(self);
-        l.setShadowOpacity(if d.selected && !dark { 0.12 } else { 0.0 });
-        l.setShadowRadius(2.0);
-        l.setShadowOffset(CGSize::new(0.0, 1.0));
-        if d.tile {
-            l.setBorderWidth(if d.selected { 2.0 } else { 0.0 });
+        // On its way, the highlight is a layer of its own.
+        let on_way = iv.glide.borrow().clone();
+        let lit = d.selected && on_way.is_none();
+        let up = iv.lifted.get();
+        fill(self, if up { Some(white(if dark { 0.24 } else { 1.0 }, 1.0)) } else if on_way.is_some() { None } else { c.clone() }.as_deref());
+        l.setShadowOpacity(if up { 0.35 } else if lit && !dark { 0.12 } else { 0.0 });
+        l.setShadowRadius(if up { 10.0 } else { 2.0 });
+        l.setShadowOffset(CGSize::new(0.0, if up { 5.0 } else { 1.0 }));
+        for (l, on) in [(Some(l), lit), (on_way.clone(), true)] {
+            let Some(l) = l.filter(|_| d.tile) else { continue };
+            l.setBorderWidth(if on { 2.0 } else { 0.0 });
             l.setBorderColor(Some(&rgba(accent(d.color).0, 0.9).CGColor()));
         }
+        if let Some(g) = on_way { instantly(|| g.setBackgroundColor(c.as_deref().map(|c| c.CGColor()).as_deref())) }
         let show = d.closable && !d.tile && !d.mini && hover;
         if iv.close.get().unwrap().isHidden() == show {
             iv.close.get().unwrap().setHidden(!show);
@@ -468,7 +537,7 @@ impl Row {
         let (Some(close), Some(sound)) = (iv.close.get(), iv.sound.get()) else { return };
         let d = iv.data.borrow();
         let b = self.bounds().size;
-        if d.selected {
+        if d.selected || iv.lifted.get() {
             shadow_path(self, b, layer(self).cornerRadius(), false);
         }
         iv.text.setHidden(d.tile || d.mini);
@@ -499,6 +568,12 @@ impl Row {
         iv.text.setFrame(rect(x + 23.0, (b.height - 17.0) / 2.0, right - x - 25.0, 17.0));
     }
 
+    fn lift(&self, up: bool) {
+        if self.ivars().lifted.replace(up) != up {
+            self.arrange();
+            self.paint();
+        }
+    }
     fn track_mouse(&self, e: &NSEvent) {
         let ev = self.ivars().ev.clone();
         if e.clickCount() == 2 {
@@ -513,9 +588,14 @@ impl Row {
             let p = n.locationInWindow();
             if n.r#type() == NSEventType::LeftMouseUp {
                 if moved {
+                    let d = motion().drag;
                     layer(&me).setZPosition(0.0);
                     me.setAlphaValue(1.0);
+                    pose(&me, Pose(d.scale, d.tilt), REST, motion().tabs, false);
+                    me.lift(false);
                     ev.dropped(p);
+                    // This loop is not the app's own: left to it, the tab now and then hung for a second.
+                    CATransaction::flush();
                 } else {
                     ev.click();
                 }
@@ -534,7 +614,11 @@ impl Row {
             if !moved && ev.draggable() && far {
                 moved = true;
                 layer(&me).setZPosition(100.0);
-                me.setAlphaValue(0.8);
+                let d = motion().drag;
+                me.setAlphaValue(d.opacity);
+                me.land();
+                me.lift(d.lift);
+                pose(&me, REST, Pose(d.scale, d.tilt), motion().tabs.times(0.5), true);
             }
             if moved {
                 // Window coordinates grow upwards, the sidebar's downwards.

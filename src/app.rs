@@ -216,6 +216,10 @@ impl App {
     }
     /// Light, dark, or whatever macOS uses. Pages follow the app.
     pub fn apply_look(&self) {
+        {
+            let s = self.settings.borrow();
+            crate::motion::apply(&s.pack, s.pack_speed);
+        }
         let n = match self.settings.borrow().look {
             1 => Some(unsafe { NSAppearanceNameAqua }),
             2 => Some(unsafe { NSAppearanceNameDarkAqua }),

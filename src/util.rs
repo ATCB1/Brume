@@ -1,4 +1,5 @@
 //! Small AppKit helpers shared by the interface code.
+use crate::motion::{Curve, motion};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
@@ -7,7 +8,7 @@ use objc2_app_kit::*;
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGPath};
 use objc2_foundation::*;
-use objc2_quartz_core::{CABasicAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction, CATransaction, CATransition};
+use objc2_quartz_core::{CABasicAnimation, CALayer, CAMediaTiming, CATransaction, CATransition};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -127,6 +128,8 @@ pub fn announce(w: &NSWindow, t: &str) {
 thread_local! {
     /// Copy of the "Smooth animations" setting.
     pub static MOTION: Cell<bool> = const { Cell::new(false) };
+    /// What `animate` is running with.
+    static HOW: Cell<Curve> = Cell::new(Curve::default());
 }
 
 pub fn reduce_motion() -> bool {
@@ -134,16 +137,18 @@ pub fn reduce_motion() -> bool {
 }
 
 /// Runs `f` inside an animation. `animator()` proxies and layer changes made in it are animated.
-pub fn animate(secs: f64, f: impl Fn(), done: impl Fn() + 'static) {
-    let secs = if reduce_motion() { 0.0 } else { secs };
+pub fn animate(how: Curve, f: impl Fn(), done: impl Fn() + 'static) {
+    let secs = if reduce_motion() { 0.0 } else { how.secs };
     NSAnimationContext::beginGrouping();
     let ctx = NSAnimationContext::currentContext();
     ctx.setDuration(secs);
     ctx.setAllowsImplicitAnimation(true);
-    ctx.setTimingFunction(Some(&CAMediaTimingFunction::functionWithControlPoints(0.32, 0.72, 0.0, 1.0)));
+    ctx.setTimingFunction(Some(&how.timing()));
     let b = RcBlock::new(done);
     ctx.setCompletionHandler(Some(&b));
+    let was = HOW.replace(Curve { secs, ..how });
     f();
+    HOW.set(was);
     NSAnimationContext::endGrouping();
 }
 
@@ -151,7 +156,7 @@ pub fn animate(secs: f64, f: impl Fn(), done: impl Fn() + 'static) {
 pub fn fade(v: &NSView) {
     if !reduce_motion() {
         let t = CATransition::animation();
-        t.setDuration(0.16);
+        t.setDuration(motion().fade.secs * 0.8);
         layer(v).addAnimation_forKey(&t, Some(&ns("fade")));
     }
 }
@@ -168,7 +173,11 @@ pub fn set_frame(v: &NSView, r: CGRect, anim: bool) {
     if v.frame() == r {
         return;
     }
-    if anim {
+    let how = HOW.get();
+    if anim && how.springs() && how.secs > 0.0 && v.frame().size == r.size && v.window().is_some() {
+        // AppKit stops a frame at its goal, also when the curve goes past it.
+        crate::motion::travel(v, r.origin, how);
+    } else if anim {
         let p: Retained<NSView> = unsafe { msg_send![v, animator] };
         p.setFrame(r);
     } else {

@@ -78,6 +78,7 @@ fn state() -> Value {
     json!({
         "settings": &*s, "engines": address::ENGINES.map(|e| e.0), "suggests": (0..address::ENGINES.len()).map(|i| address::suggest_url(i, "").is_some()).collect::<Vec<_>>(), "version": env!("CARGO_PKG_VERSION"),
         "colors": COLORS.map(|c| json!({"name": c.0, "a": c.1.map(|v| v * 100.0), "z": c.2.map(|v| v * 100.0)})),
+        "packs": crate::motion::list(),
         "zen": store::zen_places().is_some(), "awake": awake, "tabs": total,
     })
 }
@@ -110,6 +111,8 @@ fn handle(b: &Value, r: Reply) {
                     "new_tab_button" => s.new_tab_button = v.as_bool().unwrap_or(true),
                     "close_left" => s.close_left = v.as_bool().unwrap_or(false),
                     "motion" => s.motion = v.as_bool().unwrap_or(false),
+                    "pack" => s.pack = v.as_str().unwrap_or("").into(),
+                    "pack_speed" => s.pack_speed = v.as_f64().unwrap_or(1.0).clamp(0.25, 4.0),
                     "recent_tabs" => s.recent_tabs = v.as_bool().unwrap_or(false),
                     "look" => s.look = v.as_u64().unwrap_or(0).min(2) as usize,
                     "offer_passwords" => s.offer_passwords = v.as_bool().unwrap_or(true),
@@ -244,6 +247,12 @@ fn handle(b: &Value, r: Reply) {
                 Ok(()) => state(),
                 Err(e) => json!({"error": e}),
             }));
+        }
+        "packs_folder" => {
+            let d = crate::motion::folder();
+            let _ = std::fs::create_dir_all(&d);
+            NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&ns(&d.to_string_lossy())));
+            ok()
         }
         "check_update" => return crate::update::check(true, move |t| send(&r, json!({"text": t}))),
         "make_default" => {

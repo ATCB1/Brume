@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "id": "classic",
+  "name": "Classic",
+  "description": "Brume's own animations: short and quiet.",
+  "author": "Brume",
+  "version": "1.0.0",
+  "homepage": "https://github.com/MufinKing/Brume",
+  "tags": ["animation"],
+  "motion": {
+    "slide": { "secs": 0.35, "curve": [0.32, 0.72, 0.0, 1.0] },
+    "tabs": { "secs": 0.24, "curve": [0.32, 0.72, 0.0, 1.0] },
+    "pop": { "secs": 0.32, "curve": [0.32, 0.72, 0.0, 1.0], "scale": 1.0 },
+    "fade": { "secs": 0.2, "curve": [0.32, 0.72, 0.0, 1.0] },
+    "select": { "lead": { "secs": 0.0 }, "trail": { "secs": 0.0 }, "icon_tilt": 0 },
+    "press": { "secs": 0.0, "scale": 1.0 },
+    "drag": { "tilt": 0, "scale": 1.0, "opacity": 0.8, "lift": false, "make_room": false }
+  }
+}

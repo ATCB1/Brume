@@ -2,6 +2,7 @@
 use crate::address;
 use crate::app::app;
 use crate::model::{Folder, Id, Section, Session, Tab};
+use crate::motion::motion;
 use crate::util::*;
 use crate::views::{Btn, Pan, Row, RowData, RowEvents};
 use crate::win::{Lights, Win};
@@ -73,6 +74,11 @@ pub struct Sidebar {
     mark: Retained<Pan>,
     /// The tab last scrolled to, when tabs are on top.
     at: Cell<Option<Id>>,
+    /// The tab last highlighted.
+    lit: Cell<Option<Id>>,
+    /// The tab in the hand, and the place the others keep free for it.
+    held: Cell<Option<Id>>,
+    gap: Cell<Option<(Section, Option<Id>, Option<Id>)>>,
     swipe: Cell<f64>,
     swiping: Cell<bool>,
 }
@@ -142,7 +148,7 @@ impl RowEvents for Ev {
     }
     fn drag(&self, p: CGPoint) {
         if let Key::Tab(id) = self.key {
-            with(self.win, |w| w.side.show_drop(w, id, p))
+            with(self.win, |w| w.side.show_drop(w, id, p, true))
         }
     }
     fn dropped(&self, p: CGPoint) {
@@ -177,7 +183,7 @@ impl RowEvents for Grip {
         with(self.0, |w| {
             // In compact mode, the tabs come out to be dropped on.
             w.mouse_at(p);
-            w.side.show_drop(w, self.1, p)
+            w.side.show_drop(w, self.1, p, false)
         })
     }
     fn dropped(&self, p: CGPoint) {
@@ -271,7 +277,7 @@ impl Sidebar {
             bottom, dl,
             dots: RefCell::default(),
             add, grip, mark,
-            at: Cell::new(None),
+            at: Cell::new(None), lit: Cell::new(None), held: Cell::new(None), gap: Cell::new(None),
             swipe: Cell::new(0.0),
             swiping: Cell::new(false),
         }
@@ -338,13 +344,20 @@ impl Sidebar {
         self.refresh_exts(w);
         self.sync_pages(w);
         self.sync_dots(w);
+        let now = w.s.borrow().active();
+        let old = self.lit.replace(now).filter(|o| Some(*o) != now);
+        let was = old.and_then(|o| self.rows.borrow().get(&Key::Tab(o)).and_then(|r| r.lit()));
         self.sync_rows(w);
+        let row = now.filter(|_| was.is_some()).and_then(|n| self.rows.borrow().get(&Key::Tab(n)).cloned());
+        // A new tab is there at once: the highlight's arrival is its entrance.
+        if let Some(r) = row.as_ref().filter(|_| motion().select.lead.secs > 0.0) { r.setAlphaValue(1.0) }
         if anim {
             let id = self.win;
-            animate(0.24, move || with(id, |w| w.side.arrange(w, true)), move || with(id, |w| w.side.hide_pages(w)));
+            animate(motion().tabs, move || with(id, |w| w.side.arrange(w, true)), move || with(id, |w| w.side.hide_pages(w)));
         } else {
             self.arrange(w, false);
         }
+        if let Some(r) = row { r.glide(was) }
     }
 
     pub fn refresh_exts(&self, w: &Rc<Win>) {
@@ -496,7 +509,7 @@ impl Sidebar {
         };
         for r in gone {
             let r2 = r.clone();
-            animate(0.16, move || set_alpha(&r, 0.0, true), move || r2.removeFromSuperview());
+            animate(motion().fade.times(0.8), move || set_alpha(&r, 0.0, true), move || r2.removeFromSuperview());
         }
         for (k, d, parent) in want {
             let row = self.rows.borrow().get(&k).cloned();
@@ -518,6 +531,7 @@ impl Sidebar {
     }
 
     fn put(&self, k: Key, r: objc2_core_foundation::CGRect, anim: bool) {
+        if self.held.get().is_some_and(|h| k == Key::Tab(h)) { return }
         let Some(v) = self.rows.borrow().get(&k).cloned() else { return };
         let fresh = v.frame().size.width == 0.0;
         set_frame(&v, r, anim && !fresh);
@@ -527,11 +541,14 @@ impl Sidebar {
     }
 
     pub fn arrange(&self, w: &Rc<Win>, anim: bool) {
+        let mut s = w.s.borrow().clone();
+        if let (Some(id), Some((section, folder, before))) = (self.held.get(), self.gap.get()) {
+            s.place(id, section, folder, before);
+        }
         let b = self.pan.bounds().size;
         if b.width < 50.0 {
             return;
         }
-        let s = w.s.borrow().clone();
         self.back_drop.setFrame(self.pan.bounds());
         let top = app().settings.borrow().bar();
         self.host(if top { &self.top } else { &self.pan });
@@ -979,11 +996,26 @@ impl Sidebar {
         Some((place(section, None, None), mark(last.unwrap_or(split), &page.doc)))
     }
 
-    fn show_drop(&self, w: &Rc<Win>, id: Id, p: CGPoint) {
+    /// Has the other tabs move over for the one in the hand. True if that shows where it will land.
+    fn make_room(&self, id: Id, t: Option<&Drop>) -> bool {
+        if !motion().drag.make_room { return false }
+        let to = match t { Some(Drop::Place { section, folder, before }) => Some((*section, *folder, *before)), _ => None };
+        let new = self.held.replace(Some(id)) != Some(id);
+        if self.gap.replace(to) != to || new {
+            let win = self.win;
+            animate(motion().tabs, move || with(win, |w| w.side.arrange(w, true)), || {});
+        }
+        // Into a closed folder there is nothing to see.
+        to.is_some_and(|t| t.1.is_none() || t.2.is_some())
+    }
+
+    /// `row` when it is the tab itself that is dragged, and not the handle of its page.
+    fn show_drop(&self, w: &Rc<Win>, id: Id, p: CGPoint, row: bool) {
         let t = self.target(w, id, p);
+        let clear = row && self.make_room(id, t.as_ref().map(|t| &t.0));
         let c = accent(w.s.borrow().cur_ws().color).0;
         instantly(|| {
-            self.mark.setHidden(t.is_none());
+            self.mark.setHidden(t.is_none() || clear);
             if let Some((d, r)) = t {
                 self.mark.setFrame(r);
                 let split = matches!(d, Drop::Split { .. });
@@ -996,6 +1028,8 @@ impl Sidebar {
     fn finish_drop(&self, w: &Rc<Win>, id: Id, p: CGPoint) {
         self.mark.setHidden(true);
         let t = self.target(w, id, p);
+        self.held.set(None);
+        self.gap.set(None);
         match t {
             Some((Drop::Split { base, stacked, before }, _)) => {
                 w.refresh(true);

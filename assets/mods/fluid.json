@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "id": "fluid",
+  "name": "Fluid",
+  "description": "Springy and physical: the highlight stretches from tab to tab, tabs lift, tilt and make room, buttons give when pressed.",
+  "author": "",
+  "version": "1.0.0",
+  "homepage": "",
+  "tags": ["animation"],
+  "motion": {
+    "slide": { "secs": 0.4, "curve": [0.42, 1.12, 0.09, 1.06] },
+    "tabs": { "secs": 0.4, "curve": [0.42, 1.12, 0.09, 1.06] },
+    "pop": { "secs": 0.4, "curve": [0.39, 1.38, 0.1, 1.01], "scale": 0.92 },
+    "fade": { "secs": 0.2, "curve": [0.32, 0.72, 0.0, 1.0] },
+    "select": {
+      "lead": { "secs": 0.458, "curve": [0.39, 1.38, 0.1, 1.01] },
+      "trail": { "secs": 0.18, "curve": [0.28, 0.08, 0.54, 1.02] },
+      "icon_tilt": 16
+    },
+    "press": { "secs": 0.4, "curve": [0.39, 1.38, 0.1, 1.01], "scale": 0.88 },
+    "drag": { "tilt": -4, "scale": 1.03, "opacity": 1.0, "lift": true, "make_room": true }
+  }
+}
